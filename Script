@@ -1,0 +1,308 @@
+--[[ ============================================================
+  Fisch starter autofarm — keyless, no obfuscation, no dependencies
+  Built for iOS + Delta. Read top to bottom; it's commented on purpose.
+  If the game updates, only CONFIG needs changing. Everything else
+  is generic and survives patches.
+  ============================================================ ]]
+
+local Players              = game:GetService("Players")
+local ReplicatedStorage    = game:GetService("ReplicatedStorage")
+local GuiService           = game:GetService("GuiService")
+local VirtualInputManager  = game:GetService("VirtualInputManager")
+
+local lp = Players.LocalPlayer
+
+-- ================== CONFIG — PATCH THIS WHEN IT BREAKS ==================
+-- Get real values from SimpleSpy (see the guide below), not from guesswork.
+local CONFIG = {
+    -- Remote on the equipped rod's "events" folder used to cast.
+    CastRemote    = "castAsync",
+    CastIsInvoke  = true,          -- true = InvokeServer, false = FireServer
+    CastPower     = 100,           -- 100 = max distance = perfect cast
+
+    -- Remote that ends the reel minigame. Parent folder then remote name.
+    ReelParent    = "events",      -- folder under ReplicatedStorage
+    ReelRemote    = "reelfinished",
+    ReelArgs      = {100, true},   -- power, caught
+
+    -- Remote that sells everything. Leave "" to skip the button.
+    SellParent    = "events",
+    SellRemote    = "SellAll",
+
+    -- Remote that stops the AFK kick.
+    AfkParent     = "events",
+    AfkRemote     = "afk",
+
+    -- UI paths (relative to PlayerGui)
+    ShakeGui      = "shakeui",
+    ShakePath     = {"safezone", "button"},
+    ReelGui       = "reel",
+
+    -- Timing
+    CastDelay     = 1.0,           -- pause after casting
+    ReelSettle    = 0.8,           -- wait for the bite before lying about it
+    TickRate      = 0.1,
+
+    -- iOS: VirtualInputManager is the reliable way to press the shake
+    -- button. Set false to only use direct click fires.
+    UseVirtualInput = true,
+}
+-- ========================================================================
+
+local flags = { Cast = true, Shake = true, Reel = true, Freeze = false, Afk = true }
+local running = false
+local frozenCFrame = nil
+
+local function log(msg)
+    print("[fisch] " .. tostring(msg))
+end
+
+-- Resolve a remote from a parent name + remote name, safely.
+local function getRemote(parentName, remoteName)
+    if parentName == "" or remoteName == "" then return nil end
+    local parent = ReplicatedStorage:FindFirstChild(parentName)
+    return parent and parent:FindFirstChild(remoteName)
+end
+
+-- The equipped rod is a Tool with an "events" folder inside it.
+local function getRod()
+    local char = lp.Character
+    if not char then return nil end
+    local tool = char:FindFirstChildOfClass("Tool")
+    if tool and tool:FindFirstChild("events") then return tool end
+    return nil
+end
+
+-- Rod is ready when its lure value is at/near 0. Falls back to "no bobber".
+local function castReady(rod)
+    local values = rod:FindFirstChild("values")
+    local lure = values and values:FindFirstChild("lure")
+    if lure then return lure.Value <= 0.01 end
+    return rod:FindFirstChild("bobber") == nil
+end
+
+-- Walk the configured path to the shake button. Returns nil if absent.
+local function getShakeButton()
+    local pg = lp:FindFirstChild("PlayerGui")
+    local node = pg and pg:FindFirstChild(CONFIG.ShakeGui)
+    for _, name in ipairs(CONFIG.ShakePath) do
+        if not node then return nil end
+        node = node:FindFirstChild(name)
+    end
+    if node and node:IsA("GuiButton") then return node end
+    return nil
+end
+
+-- One shake input. Both methods fire so it works even if one is blocked.
+local function shakeOnce(button)
+    GuiService.SelectedObject = button
+    if CONFIG.UseVirtualInput then
+        pcall(function()
+            VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Return, false, game)
+            VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Return, false, game)
+        end)
+    end
+    pcall(function() button.MouseButton1Click:Fire() end)
+end
+
+local function cast(rod)
+    local ev = rod:FindFirstChild("events")
+    local remote = ev and ev:FindFirstChild(CONFIG.CastRemote)
+    if not remote then return log("cast remote missing") end
+    pcall(function()
+        if CONFIG.CastIsInvoke then
+            remote:InvokeServer(CONFIG.CastPower, math.huge)
+        else
+            remote:FireServer(CONFIG.CastPower, math.huge)
+        end
+    end)
+end
+
+local function reel()
+    local remote = getRemote(CONFIG.ReelParent, CONFIG.ReelRemote)
+    if not remote then return log("reel remote missing") end
+    pcall(function() remote:FireServer(unpack(CONFIG.ReelArgs)) end)
+end
+
+-- The main state machine: cast -> shake -> reel -> repeat.
+local function loop()
+    while running do
+        local rod = getRod()
+
+        if rod then
+            -- 1. cast
+            if flags.Cast and castReady(rod) then
+                cast(rod)
+                task.wait(CONFIG.CastDelay)
+            end
+
+            -- 2. shake until the minigame closes
+            if flags.Shake then
+                local button = getShakeButton()
+                while running and button do
+                    shakeOnce(button)
+                    task.wait(CONFIG.TickRate)
+                    button = getShakeButton()
+                end
+            end
+
+            -- 3. reel until the reel GUI closes
+            if flags.Reel then
+                local pg = lp:FindFirstChild("PlayerGui")
+                local reelGui = pg and pg:FindFirstChild(CONFIG.ReelGui)
+                if reelGui then
+                    task.wait(CONFIG.ReelSettle)
+                    while running and reelGui and reelGui.Parent do
+                        reel()
+                        task.wait(CONFIG.TickRate)
+                        reelGui = pg and pg:FindFirstChild(CONFIG.ReelGui)
+                    end
+                end
+            end
+        end
+
+        -- keep the character planted so it doesn't drift
+        local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+        if flags.Freeze and frozenCFrame and hrp then
+            hrp.CFrame = frozenCFrame
+        end
+
+        task.wait(0.2)
+    end
+end
+
+-- anti-AFK, independent of the farm loop
+task.spawn(function()
+    while true do
+        task.wait(20)
+        if flags.Afk then
+            local remote = getRemote(CONFIG.AfkParent, CONFIG.AfkRemote)
+            if remote then pcall(function() remote:FireServer(false) end) end
+        end
+    end
+end)
+
+-- ============================ tiny GUI ============================
+local pg = lp:WaitForChild("PlayerGui")
+local old = pg:FindFirstChild("FischStarter")
+if old then old:Destroy() end
+
+local screen = Instance.new("ScreenGui")
+screen.Name = "FischStarter"
+screen.ResetOnSpawn = false
+screen.Parent = pg
+
+local panel = Instance.new("Frame")
+panel.Size = UDim2.fromOffset(220, 250)
+panel.Position = UDim2.fromOffset(20, 120)
+panel.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
+panel.BorderSizePixel = 0
+panel.Active = true
+panel.Draggable = true
+panel.Parent = screen
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 10)
+corner.Parent = panel
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, 0, 0, 34)
+title.BackgroundTransparency = 1
+title.Font = Enum.Font.GothamBold
+title.TextSize = 15
+title.TextColor3 = Color3.fromRGB(235, 235, 240)
+title.Text = "fisch starter  ·  drag me"
+title.Parent = panel
+
+local layout = Instance.new("UIListLayout")
+layout.Padding = UDim.new(0, 6)
+layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+layout.SortOrder = Enum.SortOrder.LayoutOrder
+layout.Parent = panel
+
+local function addToggle(order, label, key)
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, -20, 0, 32)
+    btn.LayoutOrder = order
+    btn.BackgroundColor3 = flags[key] and Color3.fromRGB(46, 120, 70) or Color3.fromRGB(48, 48, 54)
+    btn.TextColor3 = Color3.fromRGB(240, 240, 240)
+    btn.Font = Enum.Font.Gotham
+    btn.TextSize = 13
+    btn.Text = label .. (flags[key] and "  [ON]" or "  [OFF]")
+    btn.Parent = panel
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, 6)
+    c.Parent = btn
+
+    btn.MouseButton1Click:Connect(function()
+        flags[key] = not flags[key]
+        btn.Text = label .. (flags[key] and "  [ON]" or "  [OFF]")
+        btn.BackgroundColor3 = flags[key] and Color3.fromRGB(46, 120, 70) or Color3.fromRGB(48, 48, 54)
+        if key == "Freeze" then
+            local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+            frozenCFrame = flags.Freeze and hrp and hrp.CFrame or nil
+        end
+    end)
+end
+
+addToggle(1, "auto cast", "Cast")
+addToggle(2, "auto shake", "Shake")
+addToggle(3, "auto reel", "Reel")
+addToggle(4, "freeze position", "Freeze")
+addToggle(5, "anti afk", "Afk")
+
+local startBtn = Instance.new("TextButton")
+startBtn.Size = UDim2.new(1, -20, 0, 36)
+startBtn.LayoutOrder = 6
+startBtn.BackgroundColor3 = Color3.fromRGB(52, 90, 160)
+startBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+startBtn.Font = Enum.Font.GothamBold
+startBtn.TextSize = 14
+startBtn.Text = "START"
+startBtn.Parent = panel
+local sc = Instance.new("UICorner")
+sc.CornerRadius = UDim.new(0, 6)
+sc.Parent = startBtn
+
+startBtn.MouseButton1Click:Connect(function()
+    if running then
+        running = false
+        startBtn.Text = "START"
+        startBtn.BackgroundColor3 = Color3.fromRGB(52, 90, 160)
+        log("stopped")
+    else
+        if not getRod() then
+            return log("equip a rod first")
+        end
+        running = true
+        startBtn.Text = "STOP"
+        startBtn.BackgroundColor3 = Color3.fromRGB(160, 60, 60)
+        log("started")
+        task.spawn(loop)
+    end
+end)
+
+-- debug button: dumps the real shake UI structure so you can fix ShakePath
+local debugBtn = Instance.new("TextButton")
+debugBtn.Size = UDim2.new(1, -20, 0, 30)
+debugBtn.LayoutOrder = 7
+debugBtn.BackgroundColor3 = Color3.fromRGB(60, 60, 70)
+debugBtn.TextColor3 = Color3.fromRGB(220, 220, 220)
+debugBtn.Font = Enum.Font.Gotham
+debugBtn.TextSize = 12
+debugBtn.Text = "dump shake ui tree"
+debugBtn.Parent = panel
+local dc = Instance.new("UICorner")
+dc.CornerRadius = UDim.new(0, 6)
+dc.Parent = debugBtn
+
+debugBtn.MouseButton1Click:Connect(function()
+    local gui = pg:FindFirstChild(CONFIG.ShakeGui)
+    if not gui then return log("no " .. CONFIG.ShakeGui .. " right now — cast first") end
+    log("--- children of " .. CONFIG.ShakeGui .. " ---")
+    for _, v in ipairs(gui:GetDescendants()) do
+        log(v.ClassName .. "  " .. v:GetFullName())
+    end
+end)
+
+log("loaded — equip a rod, then START")
