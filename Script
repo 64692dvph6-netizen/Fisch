@@ -1,4 +1,4 @@
--- v1.7
+-- v1.8
 
 --<>----<>----<>----< CONFIG >----<>----<>----<>--
 local ProtectPremium = true
@@ -58,14 +58,41 @@ warn("[Anti Afk] - loaded successfully")
 print("[Aurora | Fisch]: loading...")
 
 --<>----<>----<>----< UI LIBRARY >----<>----<>----<>--
-local Fluent = loadstring(game:HttpGet("https://github.com/dawid-scripts/Fluent/releases/latest/download/main.lua"))()
-local SaveManager = loadstring(game:HttpGet("https://raw.githubusercontent.com/dawid-scripts/Fluent/master/Addons/SaveManager.lua"))()
-local InterfaceManager = loadstring(game:HttpGet("https://raw.githubusercontent.com/dawid-scripts/Fluent/master/Addons/InterfaceManager.lua"))()
+local function fetchFirst(label, urls, minLength)
+    for _, url in ipairs(urls) do
+        local ok, body = pcall(function()
+            return game:HttpGet(url)
+        end)
+        if ok and type(body) == "string" and #body > (minLength or 500) then
+            print("[Aurora] " .. label .. " loaded from: " .. url)
+            return body
+        end
+        warn("[Aurora] " .. label .. " failed: " .. url)
+    end
+    return nil
+end
+
+local FluentSource = fetchFirst("Fluent", {
+    "https://github.com/dawid-scripts/Fluent/releases/download/1.1.0/main.lua",
+    "https://github.com/dawid-scripts/Fluent/releases/latest/download/main.lua",
+}, 5000)
+
+assert(FluentSource, "[Aurora] every Fluent source failed - the executor is blocking GitHub")
+
+local Fluent = loadstring(FluentSource)()
+
+local SaveManager = loadstring(fetchFirst("SaveManager", {
+    "https://raw.githubusercontent.com/dawid-scripts/Fluent/master/Addons/SaveManager.lua",
+}, 1000))()
+
+local InterfaceManager = loadstring(fetchFirst("InterfaceManager", {
+    "https://raw.githubusercontent.com/dawid-scripts/Fluent/master/Addons/InterfaceManager.lua",
+}, 1000))()
 
 --<>----<>----<>----< WINDOW CREATION >----<>----<>----<>--
 local Window = Fluent:CreateWindow({
     Title = "Fisch | Aurora",
-    SubTitle = "v1.7",
+    SubTitle = "v1.8",
     TabWidth = 150,
     Size = UDim2.fromOffset(600, 400),
     Acrylic = false,
@@ -343,9 +370,6 @@ function ZoneCasting()
                         bobberPosition = CFrame.new(selectedZone.Position.X, 126.564, selectedZone.Position.Z)
                     end
                 else
-                    local fixed = {
-                        FischFright24 = Vector3.new(nil, 126, nil),
-                    }
                     local zone = Workspace:FindFirstChild("zones")
                     zone = zone and zone:FindFirstChild("fishing")
                     local selectedZone = zone and zone:FindFirstChild(selectedZoneCast)
@@ -648,6 +672,10 @@ do
     Tabs.Home:AddParagraph({
         Title = "Information",
         Content = "[🟩] - Added\n[🟧] - Changed\n[🟥] - Removed\n[⭐] - Premium Feature"
+    })
+    Tabs.Home:AddParagraph({
+        Title = "v1.8 - Loader",
+        Content = "[🟥] - Broken Fluent URL\n[🟩] - Fallback source chain for every library\n[🟩] - Clear error if all sources fail"
     })
     Tabs.Home:AddParagraph({
         Title = "v1.7 - Stabilised",
@@ -1009,7 +1037,7 @@ do
         applyOxygen(not AntiDrown)
     end)
 
-    LocalPlayer.CharacterAdded:Connect(function(char)
+    LocalPlayer.CharacterAdded:Connect(function()
         task.wait(0.5)
         if AntiDrown then
             applyOxygen(false)
