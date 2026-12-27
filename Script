@@ -1289,7 +1289,7 @@ Fluent:Notify({
 Fluent:Notify({
     Title = "Anti Afk - ON",
     Content = "meow",
-    Duration = 30
+    Duration: 30
 })
 
 SaveManager:LoadAutoloadConfig()
@@ -1298,16 +1298,23 @@ SaveManager:LoadAutoloadConfig()
 local deviceType = game:GetService("UserInputService").TouchEnabled and "Mobile" or "PC"
 
 if deviceType == "Mobile" then
+    local CoreGui = game:GetService("CoreGui")
+    local PlayerGui = game.Players.LocalPlayer:WaitForChild("PlayerGui")
+
     local A = Instance.new("ScreenGui")
-    local B = Instance.new("TextButton")
-    local C = Instance.new("UICorner")
-
     A.Name = "AuroraToggle"
-    A.Parent = game.CoreGui
     A.ResetOnSpawn = false
+    A.DisplayOrder = 999
+    local parented = pcall(function()
+        A.Parent = CoreGui
+    end)
+    if not parented then
+        A.Parent = PlayerGui
+    end
 
+    local B = Instance.new("TextButton")
     B.Size = UDim2.new(0, 50, 0, 50)
-    B.Position = UDim2.new(0, 10, 1, -60) -- Consider making this responsive
+    B.Position = UDim2.new(0, 10, 1, -60)
     B.BackgroundColor3 = Color3.fromRGB(128, 0, 128)
     B.Text = "A"
     B.TextColor3 = Color3.fromRGB(0, 0, 0)
@@ -1315,9 +1322,13 @@ if deviceType == "Mobile" then
     B.Transparency = 0.5
     B.Parent = A
 
+    local C = Instance.new("UICorner")
+    C.CornerRadius = UDim.new(1, 0)
+    C.Parent = B
+
     local function toggleVisibility(frame)
         for _, child in ipairs(frame:GetChildren()) do
-            if child:IsA("Frame") then
+            if child:IsA("Frame") or child:IsA("ScrollingFrame") then
                 child.Visible = not child.Visible
                 toggleVisibility(child)
             end
@@ -1325,9 +1336,26 @@ if deviceType == "Mobile" then
     end
 
     local function findAuroraGui()
-        for _, gui in ipairs(game.CoreGui:GetChildren()) do
-            if gui:IsA("ScreenGui") and gui.Name ~= "AuroraToggle" then
-                return gui
+        local containers = { CoreGui, PlayerGui }
+        for _, container in ipairs(containers) do
+            if container then
+                local named = container:FindFirstChild("Fluent")
+                if named and named:IsA("ScreenGui") then
+                    return named
+                end
+            end
+        end
+        for _, container in ipairs(containers) do
+            if container then
+                for _, gui in ipairs(container:GetChildren()) do
+                    if gui:IsA("ScreenGui")
+                        and gui.Name ~= "AuroraToggle"
+                        and gui.Name ~= "BlackGui"
+                        and gui.Name ~= "WhiteGui"
+                        and gui:FindFirstChildWhichIsA("Frame", true) then
+                        return gui
+                    end
+                end
             end
         end
         return nil
@@ -1338,11 +1366,8 @@ if deviceType == "Mobile" then
         if auroraGui then
             toggleVisibility(auroraGui)
         else
-            warn("1")
+            warn("[Aurora] UI not found")
         end
     end)
-
-C.CornerRadius = UDim.new(1, 0)
-C. Parent = B
 end
 --<>----<>----<>----< END OF SCRIPT >----<>----<>----<>--
