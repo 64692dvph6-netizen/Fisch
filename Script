@@ -1,80 +1,258 @@
-PATCHED PRIVATE-SERVER TEST BUILD (not executed or verified in Roblox).
--- Fishing-only update; unrelated legacy features/loaders remain unaudited.
--- Stop old script instances/rejoin before running this file.
--- Inspect external dependencies before execution.
--- Reset is manual; successful FireServer delivery does not prove a reward.
+-- Fisch developer private-test rebuild, v2.0
+-- No downloaded UI code, no filesystem/executor helpers, no automatic startup actions.
+-- Runtime target: client with Players.LocalPlayer and permission to use these remotes.
+-- Server authority/validation remains unchanged. This is NOT a production admin system.
+-- Current remote names/payloads were supplied by the user; UI names are legacy assumptions.
+-- Legacy coordinates are retained as data only; their current accuracy is not verified.
 
--- v1.6
-
-local ProtectPremium = true
-
---<>----<>----<>----< Getting Services >----<>----<>----<>--
-AnalyticsService = game:GetService("AnalyticsService")
-CollectionService = game:GetService("CollectionService")
-DataStoreService = game:GetService("DataStoreService")
-HttpService = game:GetService("HttpService")
-Lighting = game:GetService("Lighting")
-MarketplaceService = game:GetService("MarketplaceService")
-Players = game:GetService("Players")
-ReplicatedFirst = game:GetService("ReplicatedFirst")
+local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
-local Link=ReplicatedStorage:FindFirstChild("Link") or #ReplicatedStorage:GetChildren()>2 and ReplicatedStorage or ReplicatedStorage:GetChildren()[1]
-RunService = game:GetService("RunService")
-ServerScriptService = game:GetService("ServerScriptService")
-ServerStorage = game:GetService("ServerStorage")
-SoundService = game:GetService("SoundService")
-StarterGui = game:GetService("StarterGui")
-StarterPack = game:GetService("StarterPack")
-StarterPlayer = game:GetService("StarterPlayer")
-TeleportService = game:GetService("TeleportService")
-TweenService = game:GetService("TweenService")
-Teams = game:GetService("Teams")
-VirtualUser = game:GetService("VirtualUser")
-Workspace = game:GetService("Workspace")
-UserInputService = game:GetService("UserInputService")
-VirtualInputManager = game:GetService("VirtualInputManager")
-ContextActionService = game:GetService("ContextActionService")
-GuiService = game:GetService("GuiService")
-print("ClientMonsterTools.lua loaded")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local VirtualUser = game:GetService("VirtualUser")
+local player = Players.LocalPlayer
+assert(player, "This script requires a client context.")
+local playerGui = player:WaitForChild("PlayerGui", 10)
+assert(playerGui, "PlayerGui is unavailable.")
 
+local previous = _G.FischPrivateTestV2
+if previous and previous.CastPending then
+    warn("[FischTest] An earlier RF invocation is still pending. Wait for it or rejoin.")
+    return
+end
+if previous and type(previous.Destroy) == "function" then previous:Destroy() end
+local staleGui = playerGui:FindFirstChild("FischPrivateTestV2")
+if staleGui then staleGui:Destroy() end
 
---<>----<>----<>----< Anti Afk >----<>----<>----<>--
-game.Players.LocalPlayer.Idled:Connect(function()
-    VirtualUser:CaptureController()
-    VirtualUser:ClickButton2(Vector2.new())
-    print("Roblox Tried to kick you but we didn't let them kick you :D")
-end)
-warn("[Anti Afk] - loaded successfully") 
-
---<>----<>----<>----< Main Script >----<>----<>----<>--
-print("[Space Hub | Fisch]: loading...")
-local Fluent = loadstring(game:HttpGet("https://github.com/dawid-scripts/Fluent/releases/latest/download/main.lua"))()
-local SaveManager = loadstring(game:HttpGet("https://raw.githubusercontent.com/dawid-scripts/Fluent/master/Addons/SaveManager.lua"))()
-local InterfaceManager = loadstring(game:HttpGet("https://raw.githubusercontent.com/dawid-scripts/Fluent/master/Addons/InterfaceManager.lua"))()
-
-local Window = Fluent:CreateWindow({
-    Title = "Fisch | Space Hub",
-    SubTitle = "v1.6",
-    TabWidth = 150,
-    Size = UDim2.fromOffset(600, 400),
-    Acrylic = false,
-    Theme = "Darker",
-    MinimizeKey = Enum.KeyCode.LeftControl
-})
-
--- Creating tabs
-local Tabs = {
-    Home = Window:AddTab({ Title = "Home", Icon = "home" }),
-    Main = Window:AddTab({ Title = "Main", Icon = "code" }),
-    Teleports = Window:AddTab({ Title = "Teleports", Icon = "compass" }),
-    Misc = Window:AddTab({ Title = "Misc", Icon = "file-text" }),
-    Fun = Window:AddTab({ Title = "Fun", Icon = "coffee" }),
-    Webhook = Window:AddTab({ Title = "Webhook", Icon = "clock" }),
-    Premium = Window:AddTab({ Title = "Premium", Icon = "diamond" }),
-    Settings = Window:AddTab({ Title = "Settings", Icon = "settings" })
+local state = {
+    Alive = true, Fishing = false, Generation = 0, CastPending = false,
+    Freeze = false, Noclip = false, Speed = false, Jump = false, AntiIdle = false,
+    Connections = {}, Collisions = setmetatable({}, { __mode = "k" }),
+    HumanoidDefaults = setmetatable({}, { __mode = "k" }),
+    FrozenRoot = nil, FrozenCFrame = nil, OriginalAnchored = nil,
+}
+_G.FischPrivateTestV2 = state
+local config = {
+    RodName = "Carbon Rod", CastPower = 75, CastFlag = false,
+    ShakeDelay = 0.3, FinishDelay = 0.5, ReplayFinish = false,
+    ShakeGui = "shakeui", ReelGui = "reel", SessionTimeout = 30,
+    ResponseTimeout = 10, FinishTimeout = 8, RecastDelay = 1.5,
+    CycleLimit = 1, WalkSpeed = 16, JumpPower = 50,
 }
 
-local Options = Fluent.Options
+local logLabel
+local function log(message, isWarning)
+    local text = "[FischTest] " .. tostring(message)
+    if isWarning then warn(text) else print(text) end
+    if logLabel and logLabel.Parent then logLabel.Text = text end
+end
+local function connect(signal, callback)
+    local connection = signal:Connect(callback)
+    table.insert(state.Connections, connection)
+    return connection
+end
+local function characterParts()
+    local character = player.Character
+    if not character then return nil, nil, nil end
+    return character, character:FindFirstChildOfClass("Humanoid"),
+        character:FindFirstChild("HumanoidRootPart")
+end
+local function remote(name, className)
+    local packages = ReplicatedStorage:FindFirstChild("packages")
+    local net = packages and packages:FindFirstChild("Net")
+    local instance = net and net:FindFirstChild(name)
+    assert(instance and instance:IsA(className), "Missing " .. className .. " packages/Net/" .. name)
+    return instance
+end
+local function visible(instance)
+    if not instance or not instance:IsDescendantOf(playerGui) then return false end
+    local current = instance
+    while current and current ~= playerGui do
+        if current:IsA("ScreenGui") and not current.Enabled then return false end
+        if current:IsA("GuiObject") and not current.Visible then return false end
+        current = current.Parent
+    end
+    return true
+end
+local function guiActive(name)
+    local ui = playerGui:FindFirstChild(name)
+    return ui ~= nil and (ui:IsA("ScreenGui") or ui:IsA("GuiObject")) and visible(ui)
+end
+local function shakeButtonVisible(name)
+    local ui = playerGui:FindFirstChild(name)
+    if not ui or not visible(ui) then return false end
+    local safezone = ui:FindFirstChild("safezone", true)
+    local button = safezone and safezone:FindFirstChild("button", true)
+    if button and button:IsA("GuiButton") and visible(button)
+        and button.AbsoluteSize.X > 0 and button.AbsoluteSize.Y > 0 then
+        return true
+    end
+    -- Alternative: a visible button/label with the exact displayed text "shake".
+    for _, child in ipairs(ui:GetDescendants()) do
+        if (child:IsA("TextButton") or child:IsA("TextLabel"))
+            and string.lower(child.Text):match("^%s*shake%s*$") then
+            local clickable = child
+            while clickable and clickable ~= ui and not clickable:IsA("GuiButton") do
+                clickable = clickable.Parent
+            end
+            if clickable and clickable:IsA("GuiButton") and visible(child)
+                and clickable.AbsoluteSize.X > 0 and clickable.AbsoluteSize.Y > 0 then
+                return true
+            end
+        end
+    end
+    return false
+end
+local function stopFishing(reason)
+    state.Fishing = false
+    state.Generation = state.Generation + 1
+    if reason then log(reason) end
+end
+local function releaseFreeze()
+    local root = state.FrozenRoot
+    if root and root.Parent and state.OriginalAnchored ~= nil then
+        root.Anchored = state.OriginalAnchored
+    end
+    state.FrozenRoot, state.FrozenCFrame, state.OriginalAnchored = nil, nil, nil
+end
+local function restoreCollisions()
+    for part, original in pairs(state.Collisions) do
+        if part.Parent then part.CanCollide = original end
+        state.Collisions[part] = nil
+    end
+end
+local function applyHumanoid(humanoid)
+    if not humanoid then return end
+    local defaults = state.HumanoidDefaults[humanoid]
+    if not defaults then
+        defaults = {}
+        state.HumanoidDefaults[humanoid] = defaults
+    end
+    if state.Speed then
+        if defaults.WalkSpeed == nil then defaults.WalkSpeed = humanoid.WalkSpeed end
+        humanoid.WalkSpeed = config.WalkSpeed
+    elseif defaults.WalkSpeed ~= nil then
+        humanoid.WalkSpeed = defaults.WalkSpeed
+        defaults.WalkSpeed = nil
+    end
+    if state.Jump then
+        if defaults.JumpPower == nil then
+            defaults.JumpPower = humanoid.JumpPower
+            defaults.UseJumpPower = humanoid.UseJumpPower
+        end
+        humanoid.UseJumpPower = true
+        humanoid.JumpPower = config.JumpPower
+    elseif defaults.JumpPower ~= nil then
+        humanoid.JumpPower = defaults.JumpPower
+        humanoid.UseJumpPower = defaults.UseJumpPower
+        defaults.JumpPower, defaults.UseJumpPower = nil, nil
+    end
+end
+local function restoreHumanoids()
+    for humanoid, defaults in pairs(state.HumanoidDefaults) do
+        if humanoid.Parent then
+            if defaults.WalkSpeed ~= nil then humanoid.WalkSpeed = defaults.WalkSpeed end
+            if defaults.JumpPower ~= nil then
+                humanoid.JumpPower = defaults.JumpPower
+                humanoid.UseJumpPower = defaults.UseJumpPower
+            end
+        end
+        state.HumanoidDefaults[humanoid] = nil
+    end
+end
+local function holdRod()
+    local character, humanoid = characterParts()
+    assert(character and humanoid and humanoid.Health > 0, "Character/Humanoid unavailable.")
+    local backpack = player:FindFirstChild("Backpack")
+    local rod = character:FindFirstChild(config.RodName)
+        or (backpack and backpack:FindFirstChild(config.RodName))
+    assert(rod and rod:IsA("Tool"), "No " .. config.RodName .. " Tool. Select/obtain that rod first.")
+    if rod.Parent ~= character then humanoid:EquipTool(rod) end
+    return character, humanoid, rod
+end
+local function boundedInvoke(instance, arguments, keepRunning)
+    assert(not state.CastPending, "An RF invocation is already pending.")
+    state.CastPending = true
+    local result = { Done = false }
+    task.spawn(function()
+        result.Success, result.Values = pcall(function()
+            return table.pack(instance:InvokeServer(table.unpack(arguments, 1, arguments.n)))
+        end)
+        result.Done = true
+        state.CastPending = false
+    end)
+    local deadline = os.clock() + config.ResponseTimeout
+    while state.Alive and keepRunning() and not result.Done and os.clock() < deadline do
+        task.wait(0.05)
+    end
+    if not state.Alive or not keepRunning() then return nil, true end
+    assert(result.Done, "RF response timed out. The pending request cannot be cancelled.")
+    assert(result.Success, tostring(result.Values))
+    return result.Values, false
+end
+
+-- Character effects use one connection; original properties are restored on disable/unload.
+connect(RunService.PreSimulation, function()
+    if not state.Alive then return end
+    local character, humanoid, root = characterParts()
+    if state.Freeze and root and humanoid and humanoid.Health > 0 then
+        if state.FrozenRoot ~= root then
+            releaseFreeze()
+            state.FrozenRoot = root
+            state.OriginalAnchored = root.Anchored
+            state.FrozenCFrame = root.CFrame
+        end
+        root.Anchored = true
+        root.CFrame = state.FrozenCFrame
+    elseif state.FrozenRoot then releaseFreeze() end
+    if state.Noclip and character then
+        for _, part in ipairs(character:GetDescendants()) do
+            if part:IsA("BasePart") then
+                if state.Collisions[part] == nil then state.Collisions[part] = part.CanCollide end
+                part.CanCollide = false
+            end
+        end
+    end
+end)
+connect(player.CharacterRemoving, function()
+    stopFishing("Character removed; fishing stopped.")
+    releaseFreeze()
+    restoreCollisions()
+    restoreHumanoids()
+end)
+connect(player.CharacterAdded, function(character)
+    task.spawn(function()
+        local humanoid = character:WaitForChild("Humanoid", 10)
+        if state.Alive and player.Character == character then applyHumanoid(humanoid) end
+    end)
+end)
+connect(player.Idled, function()
+    if not state.Alive or not state.AntiIdle then return end
+    local ok, err = pcall(function()
+        VirtualUser:CaptureController()
+        VirtualUser:ClickButton2(Vector2.new())
+    end)
+    if not ok then
+        state.AntiIdle = false
+        log("Anti-idle input unavailable; disabled: " .. tostring(err), true)
+    end
+end)
+
+function state:Destroy()
+    if not self.Alive then return end
+    self.Alive = false
+    stopFishing()
+    self.Freeze, self.Noclip, self.Speed, self.Jump, self.AntiIdle = false, false, false, false, false
+    releaseFreeze()
+    restoreCollisions()
+    restoreHumanoids()
+    for _, connection in ipairs(self.Connections) do connection:Disconnect() end
+    table.clear(self.Connections)
+    if self.Gui then self.Gui:Destroy() end
+    -- Keep state discoverable if an RF remains pending, to prevent a duplicate on reload.
+    if _G.FischPrivateTestV2 == self and not self.CastPending then _G.FischPrivateTestV2 = nil end
+    print("[FischTest] Unloaded. Already-sent requests cannot be undone.")
+end
 
 local teleportSpots = {
     altar = CFrame.new(1296.320068359375, -808.5519409179688, -298.93817138671875),
@@ -103,6 +281,7 @@ local teleportSpots = {
     wilson = CFrame.new(2938.80591, 277.474762, 2567.13379, 0.4648332, 0, 0.885398269, 0, 1, 0, -0.885398269, 0, 0.4648332),
     wilsons_rod = CFrame.new(2879.2085, 135.07663, 2723.64233, 0.970463336, -0.168695927, -0.172460333, 0.141582936, -0.180552125, 0.973321974, -0.195333466, -0.968990743, -0.151334763)
 }
+
 local FishAreas = {
     Roslit_Bay = CFrame.new(-1663.73889, 149.234116, 495.498016, 0.0380855016, 4.08820178e-08, -0.999274492, 5.74658472e-08, 1, 4.3101906e-08, 0.999274492, -5.90657123e-08, 0.0380855016),
     Ocean = CFrame.new(7665.104, 125.444443, 2601.59351, 0.999966085, -0.000609769544, -0.00821684115, 0.000612694537, 0.999999762, 0.000353460142, 0.00821662322, -0.000358482561, 0.999966204),
@@ -129,7 +308,8 @@ local FishAreas = {
     Lava = CFrame.new(-1959.86206, 193.144821, 271.960999, 1, -6.02453598e-09, -2.97388313e-15, 6.02453598e-09, 1, 3.37767716e-08, 2.77039384e-15, -3.37767716e-08, 1),
     Roslit_Pond_Seaweed = CFrame.new(-1785.2869873046875, 148.15780639648438, 639.9299926757812),    
 }
-local racistPeople = {
+
+local npcSpots = {
     Witch = CFrame.new(409.638092, 134.451523, 311.403687, -0.74079144, 0, 0.671735108, 0, 1, 0, -0.671735108, 0, -0.74079144),
     Quiet_Synph = CFrame.new(566.263245, 152.000031, 353.872101, -0.753558397, 0, -0.657381535, 0, 1, 0, 0.657381535, 0, -0.753558397),
     Pierre = CFrame.new(391.38855, 135.348389, 196.712387, -1, 0, 0, 0, 1, 0, 0, 0, -1),
@@ -154,6 +334,7 @@ local racistPeople = {
     Ashe = CFrame.new(-1709.94055, 149.862411, 729.399536, -0.92290163, 0.0273250472, -0.384064913, 0, 0.997478604, 0.0709675401, 0.385035753, 0.0654960647, -0.920574605),
     Alfredrickus = CFrame.new(-1520.60632, 142.923264, 764.522034, 0.301733732, 0.390740901, -0.869642735, 0.0273988936, 0.908225596, 0.417582989, 0.952998459, -0.149826124, 0.26333645),
 }
+
 local itemSpots = {
     Training_Rod = CFrame.new(457.693848, 148.357529, 230.414307, 1, -0, 0, 0, 0.975410998, 0.220393807, -0, -0.220393807, 0.975410998),
     Plastic_Rod = CFrame.new(454.425385, 148.169739, 229.172424, 0.951755166, 0.0709736273, -0.298537821, -3.42726707e-07, 0.972884834, 0.231290117, 0.306858391, -0.220131472, 0.925948203),
@@ -176,1158 +357,420 @@ local itemSpots = {
     Fish_Radar = CFrame.new(365.75177, 134.50499, 274.105804, 0.704499543, -0.111681774, -0.70086211, 1.32396817e-05, 0.987542748, -0.157350808, 0.709704578, 0.110844307, 0.695724905)
 }
 
--- Locals
-local LocalPlayer = Players.LocalPlayer
-local LocalCharacter = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
-local HumanoidRootPart = LocalCharacter:WaitForChild("HumanoidRootPart")
-LocalPlayer.CharacterAdded:Connect(function(character)
-    LocalCharacter = character
-    HumanoidRootPart = nil
-    local root = character:WaitForChild("HumanoidRootPart", 10)
-    if LocalPlayer.Character == character then HumanoidRootPart = root end
-end)
-local ActiveFolder = Workspace:FindFirstChild("active")
-local PlayerGUI = LocalPlayer:WaitForChild("PlayerGui")
-
--- Varbiables
-
-local AutoFreeze = false
-local autoShake = false
-local AutoFish = false
-local autoShake2 = false
-local autoShake3 = false
-local AutoZoneCast = false
-local autoShakeDelay = 0.3
-local autoReel = false
-local AutoCast = false
-local Noclip = false
-local AntiDrown = false
-local WebhookLog = false
-local AutoSell = false
-local AntiAfk = false
-local AutoAppraiser = false
-
-local Keybind = Enum.KeyCode.F
-
--- Rest
-
--- Fishing test controller: uses the developer-provided captured remotes.
--- Assumes PlayerGui has active ScreenGuis named "shakeui" and "reel".
--- A sent Finish request is NOT proof that a fish was awarded.
-local FishingTestConfig = {
-    RodName = "Carbon Rod",
-    CastPower = 75,
-    CastFlag = false,
-    ShakeGuiName = "shakeui",
-    ReelGuiName = "reel",
-    SessionTimeout = 30,
-    FinishTimeout = 8,
-    CastResponseTimeout = 10,
-    RecastDelay = 1.5,
-}
-local fishingGeneration = 0
-local castInFlight = false
-local fishingToggle
-
-local function activeFishingGui(name)
-    local ui = PlayerGUI:FindFirstChild(name)
-    if not ui then return false end
-    if ui:IsA("ScreenGui") then return ui.Enabled end
-    if ui:IsA("GuiObject") then return ui.Visible end
-    return false
-end
-
-local function fishingRemote(name, className)
-    local packages = ReplicatedStorage:FindFirstChild("packages")
-    local net = packages and packages:FindFirstChild("Net")
-    local remote = net and net:FindFirstChild(name)
-    assert(remote and remote:IsA(className), "Missing " .. className .. ": " .. name)
-    return remote
-end
-
-local function setFishingTest(enabled)
-    fishingGeneration = fishingGeneration + 1
-    local generation = fishingGeneration
-    AutoFish = enabled
-    AutoCast = enabled
-    autoReel = enabled
-    autoShake = enabled
-    autoShake2 = false
-    if not enabled then
-        print("[FishingTest] Stopped; already-sent requests cannot be undone.")
-        return
+-- Native Roblox UI: no Fluent, downloaded libraries, CoreGui access, or autoload config.
+local gui = Instance.new("ScreenGui")
+gui.Name = "FischPrivateTestV2"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 100
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = playerGui
+state.Gui = gui
+local panel = Instance.new("Frame")
+panel.Size = UDim2.new(0.92, 0, 0.82, 0)
+panel.Position = UDim2.new(0.04, 0, 0.09, 0)
+panel.BackgroundColor3 = Color3.fromRGB(24, 26, 34)
+panel.Parent = gui
+local sizeLimit = Instance.new("UISizeConstraint")
+sizeLimit.MaxSize = Vector2.new(650, 650)
+sizeLimit.Parent = panel
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 10)
+corner.Parent = panel
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -100, 0, 40)
+title.Position = UDim2.fromOffset(12, 0)
+title.BackgroundTransparency = 1
+title.Text = "Fisch | Private Test v2.0"
+title.TextColor3 = Color3.new(1, 1, 1)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 18
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = panel
+local close = Instance.new("TextButton")
+close.Size = UDim2.fromOffset(75, 30)
+close.Position = UDim2.new(1, -85, 0, 5)
+close.Text = "Unload"
+close.Parent = panel
+connect(close.Activated, function() state:Destroy() end)
+local reopen = Instance.new("TextButton")
+reopen.Name = "ShowHide"
+reopen.Size = UDim2.fromOffset(95, 34)
+reopen.Position = UDim2.new(0, 8, 1, -42)
+reopen.Text = "Show / Hide"
+reopen.Parent = gui
+connect(reopen.Activated, function() panel.Visible = not panel.Visible end)
+connect(UserInputService.InputBegan, function(input, processed)
+    if not processed and input.KeyCode == Enum.KeyCode.LeftControl then
+        panel.Visible = not panel.Visible
     end
+end)
+local navigation = Instance.new("ScrollingFrame")
+navigation.Size = UDim2.new(1, -20, 0, 36)
+navigation.Position = UDim2.fromOffset(10, 43)
+navigation.BackgroundTransparency = 1
+navigation.ScrollBarThickness = 3
+navigation.AutomaticCanvasSize = Enum.AutomaticSize.X
+navigation.CanvasSize = UDim2.new()
+navigation.ScrollingDirection = Enum.ScrollingDirection.X
+navigation.Parent = panel
+local navLayout = Instance.new("UIListLayout")
+navLayout.FillDirection = Enum.FillDirection.Horizontal
+navLayout.Padding = UDim.new(0, 5)
+navLayout.SortOrder = Enum.SortOrder.LayoutOrder
+navLayout.Parent = navigation
+local pages = {}
+local function page(name)
+    local scroll = Instance.new("ScrollingFrame")
+    scroll.Name = name
+    scroll.Position = UDim2.fromOffset(10, 86)
+    scroll.Size = UDim2.new(1, -20, 1, -145)
+    scroll.BackgroundTransparency = 1
+    scroll.ScrollBarThickness = 5
+    scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    scroll.CanvasSize = UDim2.new()
+    scroll.Visible = #pages == 0
+    scroll.Parent = panel
+    local layout = Instance.new("UIListLayout")
+    layout.Padding = UDim.new(0, 7)
+    layout.SortOrder = Enum.SortOrder.LayoutOrder
+    layout.Parent = scroll
+    table.insert(pages, scroll)
+    local tab = Instance.new("TextButton")
+    tab.Size = UDim2.fromOffset(105, 30)
+    tab.Text = name
+    tab.Parent = navigation
+    connect(tab.Activated, function()
+        for _, other in ipairs(pages) do other.Visible = other == scroll end
+    end)
+    return scroll
+end
+local function note(parent, text)
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.new(1, -10, 0, 0)
+    label.AutomaticSize = Enum.AutomaticSize.Y
+    label.BackgroundTransparency = 1
+    label.TextColor3 = Color3.fromRGB(210, 215, 225)
+    label.Font = Enum.Font.Gotham
+    label.TextSize = 14
+    label.TextWrapped = true
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.TextYAlignment = Enum.TextYAlignment.Top
+    label.Text = text
+    label.Parent = parent
+    return label
+end
+local function action(parent, text, callback)
+    local button = Instance.new("TextButton")
+    button.Size = UDim2.new(1, -10, 0, 38)
+    button.BackgroundColor3 = Color3.fromRGB(62, 65, 95)
+    button.TextColor3 = Color3.new(1, 1, 1)
+    button.Font = Enum.Font.Gotham
+    button.TextSize = 14
+    button.TextWrapped = true
+    button.Text = text
+    button.Parent = parent
+    connect(button.Activated, function()
+        local ok, err = pcall(callback)
+        if not ok then log(err, true) end
+    end)
+    return button
+end
+local function field(parent, label, initial, setter)
+    note(parent, label)
+    local box = Instance.new("TextBox")
+    box.Size = UDim2.new(1, -10, 0, 34)
+    box.Text = tostring(initial)
+    box.ClearTextOnFocus = false
+    box.BackgroundColor3 = Color3.fromRGB(40, 43, 56)
+    box.TextColor3 = Color3.new(1, 1, 1)
+    box.Font = Enum.Font.Gotham
+    box.TextSize = 14
+    box.Parent = parent
+    local accepted = box.Text
+    connect(box.FocusLost, function()
+        local ok, err = pcall(setter, box.Text)
+        if ok then accepted = box.Text else box.Text = accepted; log(err, true) end
+    end)
+    return box
+end
+local function numberField(parent, label, key, minimum, maximum, integer, onChange)
+    return field(parent, label, config[key], function(text)
+        local value = tonumber(text)
+        assert(value and value == value and value >= minimum and value <= maximum,
+            label .. " must be between " .. minimum .. " and " .. maximum)
+        if integer then value = math.floor(value) end
+        config[key] = value
+        if onChange then onChange() end
+    end)
+end
+local function toggle(parent, label, read, write)
+    local button = action(parent, label, function() write(not read()) end)
+    local function refresh() button.Text = label .. ": " .. (read() and "ON" or "OFF") end
+    refresh()
+    return refresh
+end
+logLabel = Instance.new("TextLabel")
+logLabel.Size = UDim2.new(1, -20, 0, 48)
+logLabel.Position = UDim2.new(0, 10, 1, -54)
+logLabel.BackgroundTransparency = 1
+logLabel.TextColor3 = Color3.fromRGB(200, 210, 230)
+logLabel.TextSize = 13
+logLabel.TextWrapped = true
+logLabel.Text = "Ready. No fishing requests sent."
+logLabel.Parent = panel
+local refreshers = {}
+local function registerToggle(...)
+    table.insert(refreshers, toggle(...))
+end
+local home = page("Home")
+note(home, "Private-test client. It does not grant developer rights or override server validation. Use a private test environment and separate test data.")
+note(home, "This replaces the old hub; do not append it. Stop the old script/rejoin first. Settings are session-only; nothing autoloads.")
+note(home, "Fishing interfaces are based on your captures. UI names and captured Finish field meanings are NOT verified. A closed UI does not prove a reward.")
+action(home, "Check captured remote paths (no calls)", function()
+    for _, item in ipairs({
+        {"RF/Rod/Equip", "RemoteFunction"},
+        {"RF/FishingRod/Cast", "RemoteFunction"},
+        {"RE/FishingRod/Reset", "RemoteEvent"},
+        {"RE/LureShake/Shake", "RemoteEvent"},
+        {"RE/Reel/Finish", "RemoteEvent"},
+        {"RE/Backpack/SetHotbar", "RemoteEvent"},
+    }) do remote(item[1], item[2]); print("[FischTest] Found", item[1]) end
+    log("All six captured remote instances found. No requests sent.")
+end)
+action(home, "Unload and restore local character changes", function() state:Destroy() end)
 
+local fishing = page("Fishing")
+note(fishing, "Start begins a bounded test: hold rod -> Cast -> Shake only while a visible shake button exists -> optionally replay Finish. Default limit: one cycle. Reset is manual.")
+field(fishing, "Rod Tool/name (case sensitive)", config.RodName, function(text)
+    assert(text:match("%S"), "Rod name cannot be empty.")
+    assert(not state.Fishing and not state.CastPending, "Stop fishing/wait for pending RF first.")
+    config.RodName = text
+end)
+action(fishing, "Hold existing rod Tool", function()
+    local character, _, rod = holdRod()
+    log(rod.Parent == character and "Rod equipped." or "Equip requested; check character.")
+end)
+action(fishing, "Select rod using captured RF/Rod/Equip", function()
+    assert(not state.Fishing and not state.CastPending, "Stop fishing/wait for pending RF first.")
+    local equip = remote("RF/Rod/Equip", "RemoteFunction")
     task.spawn(function()
-        local function running()
-            return AutoFish and fishingGeneration == generation
-        end
-        local function pause(seconds)
-            local deadline = os.clock() + seconds
-            while running() and os.clock() < deadline do task.wait(0.05) end
-            return running()
-        end
         local ok, err = pcall(function()
-            local cast = fishingRemote("RF/FishingRod/Cast", "RemoteFunction")
-            local shake = fishingRemote("RE/LureShake/Shake", "RemoteEvent")
-            local finish = fishingRemote("RE/Reel/Finish", "RemoteEvent")
-            assert(not castInFlight, "An earlier Cast invocation is still pending.")
-            assert(not activeFishingGui(FishingTestConfig.ShakeGuiName)
-                and not activeFishingGui(FishingTestConfig.ReelGuiName),
-                "Finish/cancel the current session manually before enabling the test.")
+            local values, cancelled = boundedInvoke(equip, table.pack(config.RodName), function()
+                return state.Alive and not state.Fishing
+            end)
+            if not cancelled then log("Equip first return value: " .. tostring(values[1])) end
+        end)
+        if not ok and state.Alive then log(err, true) end
+    end)
+end)
+numberField(fishing, "Cast power (captured: 75)", "CastPower", 0, 100, false)
+numberField(fishing, "Shake request interval (seconds)", "ShakeDelay", 0.2, 2, false)
+numberField(fishing, "Test cycle limit", "CycleLimit", 1, 100, true)
+field(fishing, "Shake UI name (legacy assumption)", config.ShakeGui, function(text)
+    assert(not state.Fishing, "Stop fishing before editing UI names.")
+    assert(text:match("%S"), "UI name cannot be empty."); config.ShakeGui = text
+end)
+field(fishing, "Reel UI name (legacy assumption)", config.ReelGui, function(text)
+    assert(not state.Fishing, "Stop fishing before editing UI names.")
+    assert(text:match("%S"), "UI name cannot be empty."); config.ReelGui = text
+end)
+registerToggle(fishing, "Replay captured Finish (test only)", function() return config.ReplayFinish end,
+    function(value)
+        assert(not state.Fishing, "Stop fishing before changing Finish mode.")
+        config.ReplayFinish = value
+    end)
+note(fishing, "Finish replay uses your exact e/p/l/d payload once per observed reel. OFF means finish the reel manually. We do not know what those fields mean.")
 
-            while running() do
-                local character = LocalPlayer.Character
-                assert(character, "Character missing; restart after respawn.")
-                local humanoid = character:FindFirstChildOfClass("Humanoid")
-                assert(humanoid and humanoid.Health > 0, "Humanoid unavailable.")
-                local backpack = LocalPlayer:FindFirstChild("Backpack")
-                local rod = character:FindFirstChild(FishingTestConfig.RodName)
-                    or (backpack and backpack:FindFirstChild(FishingTestConfig.RodName))
-                assert(rod and rod:IsA("Tool"), "Rod Tool not found: " .. FishingTestConfig.RodName)
-                if rod.Parent ~= character then
-                    humanoid:EquipTool(rod)
-                    if not pause(0.3) then return end
-                end
-                assert(rod.Parent == character, "Rod did not stay equipped.")
-
-                -- Keep InvokeServer separate so a hung response cannot freeze Stop.
-                -- A pending invocation blocks new casts, even after toggling off/on.
-                assert(not castInFlight, "Cast invocation already pending.")
-                castInFlight = true
-                local response = { done = false }
-                task.spawn(function()
-                    response.ok, response.value = pcall(function()
-                        return cast:InvokeServer(FishingTestConfig.CastPower, FishingTestConfig.CastFlag)
-                    end)
-                    response.done = true
-                    castInFlight = false
-                end)
-                local responseDeadline = os.clock() + FishingTestConfig.CastResponseTimeout
-                while running() and not response.done and os.clock() < responseDeadline do
+local function startFishing()
+    assert(state.Alive, "Script unloaded.")
+    if state.Fishing then log("Fishing already running."); return end
+    assert(not state.CastPending, "An earlier RF invocation is still pending.")
+    assert(not guiActive(config.ShakeGui) and not guiActive(config.ReelGui),
+        "Finish/cancel the current session before starting. Check UI names if always active.")
+    -- Validate required remotes synchronously before switching the toggle ON.
+    local castRemote = remote("RF/FishingRod/Cast", "RemoteFunction")
+    local shakeRemote = remote("RE/LureShake/Shake", "RemoteEvent")
+    local finishRemote = config.ReplayFinish and remote("RE/Reel/Finish", "RemoteEvent") or nil
+    state.Generation = state.Generation + 1
+    local generation = state.Generation
+    state.Fishing = true
+    local replayFinish = config.ReplayFinish
+    local cycleLimit = config.CycleLimit
+    local function running()
+        return state.Alive and state.Fishing and state.Generation == generation
+    end
+    local function pause(seconds)
+        local deadline = os.clock() + seconds
+        while running() and os.clock() < deadline do task.wait(0.05) end
+        return running()
+    end
+    task.spawn(function()
+        local ok, err = pcall(function()
+            for cycle = 1, cycleLimit do
+                if not running() then return end
+                assert(not guiActive(config.ShakeGui) and not guiActive(config.ReelGui),
+                    "Previous fishing UI is still active; no new cast sent.")
+                local character, humanoid, rod = holdRod()
+                if not pause(0.3) then return end
+                assert(rod.Parent == character, "Rod didn't stay equipped.")
+                log("Cycle " .. cycle .. "/" .. cycleLimit .. ": casting.")
+                local values, cancelled = boundedInvoke(castRemote,
+                    table.pack(config.CastPower, config.CastFlag), running)
+                if cancelled or not running() then return end
+                log("Cast first return value: " .. tostring(values[1]))
+                assert(values[1] ~= false, "Cast returned false; test stopped.")
+                local deadline = os.clock() + config.SessionTimeout
+                local lastShake = -math.huge
+                local reelSeen = false
+                local reelStarted
+                local finishSent = false
+                local finishDeadline
+                local shakes = 0
+                while running() do
+                    assert(player.Character == character and humanoid.Health > 0,
+                        "Character changed/died; test stopped.")
+                    assert(rod.Parent == character, "Rod was unequipped; test stopped.")
+                    local now = os.clock()
+                    local shakeActive = guiActive(config.ShakeGui)
+                    local reeling = guiActive(config.ReelGui)
+                    if reelSeen and not reeling and not shakeActive then
+                        log("Cycle " .. cycle .. ": reel UI closed. Verify inventory/server reward separately.")
+                        break
+                    end
+                    if finishSent then
+                        assert(now < finishDeadline,
+                            "Finish request sent, but UI didn't close; no repeat Finish sent.")
+                    else
+                        assert(now < deadline,
+                            "Session timed out. Check UI names and server logs; no Reset sent automatically.")
+                        if reeling then
+                            if not reelSeen then
+                                reelSeen = true
+                                reelStarted = now
+                                log(replayFinish and "Reel observed; preparing captured Finish request."
+                                    or "Reel observed; finish the minigame manually.")
+                            end
+                            if replayFinish and now - reelStarted >= config.FinishDelay then
+                                -- Exact user-captured payload. Semantics/acceptance are unverified.
+                                finishRemote:FireServer({
+                                    e = 100.11855459660306,
+                                    p = false,
+                                    l = {},
+                                    d = { SlashCount = 0 },
+                                })
+                                finishSent = true
+                                finishDeadline = now + config.FinishTimeout
+                                log("Sent ONE captured Finish request; this is not a reward confirmation.")
+                            end
+                        elseif not reelSeen and shakeButtonVisible(config.ShakeGui)
+                            and now - lastShake >= config.ShakeDelay then
+                            -- Exercise the captured shake handler, not simulated mouse input.
+                            shakeRemote:FireServer()
+                            lastShake = now
+                            shakes = shakes + 1
+                            if shakes == 1 then log("Shake button observed; sending paced Shake requests.") end
+                        end
+                    end
                     task.wait(0.05)
                 end
                 if not running() then return end
-                assert(response.done, "Cast response timed out; no second invocation sent.")
-                assert(response.ok, tostring(response.value))
-                print("[FishingTest] Cast first return value:", response.value)
-                assert(response.value ~= false, "Cast returned false; stopping.")
-
-                local deadline = os.clock() + FishingTestConfig.SessionTimeout
-                local finishSent = false
-                local finishDeadline
-                local lastShake = -math.huge
-                print("[FishingTest] Waiting for shakeui/reel.")
-                while running() do
-                    assert(LocalPlayer.Character == character and humanoid.Health > 0,
-                        "Character changed or died; restart after respawn.")
-                    local shaking = activeFishingGui(FishingTestConfig.ShakeGuiName)
-                    local reeling = activeFishingGui(FishingTestConfig.ReelGuiName)
-                    local now = os.clock()
-                    if finishSent then
-                        if not reeling and not shaking then
-                            print("[FishingTest] UI closed; verify the inventory reward separately.")
-                            break
-                        end
-                        assert(now < finishDeadline, "Finish sent, but UI did not close; stopping.")
-                    else
-                        assert(now < deadline, "Session timed out; check UI names/server logs.")
-                        if reeling then
-                            -- Exact captured structure; the field meanings are not verified.
-                            finish:FireServer({
-                                e = 100.11855459660306,
-                                p = false,
-                                l = {},
-                                d = { SlashCount = 0 },
-                            })
-                            finishSent = true
-                            finishDeadline = now + FishingTestConfig.FinishTimeout
-                            print("[FishingTest] Sent one Finish request.")
-                        elseif shaking and now - lastShake >= math.max(0.2, autoShakeDelay) then
-                            shake:FireServer()
-                            lastShake = now
-                        end
-                    end
-                    task.wait(0.05)
-                end
-                if not running() or not pause(FishingTestConfig.RecastDelay) then return end
+                if cycle < cycleLimit and not pause(config.RecastDelay) then return end
             end
         end)
-        if not ok and fishingGeneration == generation then
-            warn("[FishingTest] " .. tostring(err))
-            setFishingTest(false)
-            if fishingToggle then fishingToggle:SetValue(false) end
+        if state.Alive and state.Generation == generation then
+            stopFishing()
+            if not ok then log(err, true)
+            else log("Configured test cycles finished; fishing OFF.") end
         end
     end)
 end
-
-function ZoneCasting()
-    if not ProtectPremium then
-        return
-    end
-    spawn(function()
-        while AutoZoneCast do
-            local player = game.Players.LocalPlayer
-            local character = player.Character
-            if character then
-                local tool = character:FindFirstChildOfClass("Tool")
-                if tool then
-                    local hasBobber = tool:FindFirstChild("bobber")
-                    if hasBobber then
-                        local ropeConstraint = hasBobber:FindFirstChild("RopeConstraint")
-                        if ropeConstraint then
-                            ropeConstraint.Length = 200000
-                        end
-
-                        local platformSize = Vector3.new(10, 1, 10)
-                        local platformPositionOffset = Vector3.new(0, -4, 0)
-
-                        -- Custom Zones
-                        if selectedZoneCast == "Bluefin Tuna Abundance" then
-                            local selectedZone = Workspace.zones.fishing:FindFirstChild("Deep Ocean")
-                            if selectedZone then
-                                local abundanceValue = selectedZone:FindFirstChild("Abundance")
-                                if abundanceValue and abundanceValue.Value == "Bluefin Tuna" then
-                                    local bobberPosition = CFrame.new(selectedZone.Position.X, 126.564, selectedZone.Position.Z)
-                                    hasBobber.CFrame = bobberPosition
-                                    
-                                    local platform = Instance.new("Part")
-                                    platform.Size = platformSize
-                                    platform.Position = hasBobber.Position + platformPositionOffset
-                                    platform.Anchored = true
-                                    platform.Parent = hasBobber
-                                    platform.BrickColor = BrickColor.new("Bright blue")
-                                    platform.Transparency = 1.000
-                                end
-                            end
-                        elseif selectedZoneCast == "Swordfish Abundance" then
-                            local selectedZone = Workspace.zones.fishing:FindFirstChild("Deep Ocean")
-                            if selectedZone then
-                                local abundanceValue = selectedZone:FindFirstChild("Abundance")
-                                if abundanceValue and abundanceValue.Value == "Swordfish" then
-                                    local bobberPosition = CFrame.new(selectedZone.Position.X, 126.564, selectedZone.Position.Z)
-                                    hasBobber.CFrame = bobberPosition
-                                    
-                                    local platform = Instance.new("Part")
-                                    platform.Size = platformSize
-                                    platform.Position = hasBobber.Position + platformPositionOffset
-                                    platform.Anchored = true
-                                    platform.Parent = hasBobber
-                                    platform.BrickColor = BrickColor.new("Bright blue")
-                                    platform.Transparency = 1.000
-                                end
-                            end
-                        else
-                            -- Default Zones
-                            local selectedZone = Workspace.zones.fishing:FindFirstChild(selectedZoneCast)
-                            if selectedZone then
-                                local bobberPosition
-                                if selectedZoneCast == "FischFright24" then
-                                    bobberPosition = CFrame.new(selectedZone.Position.X, 126, selectedZone.Position.Z)
-                                elseif selectedZoneCast == "Isonade" then
-                                    bobberPosition = CFrame.new(selectedZone.Position.X, 126, selectedZone.Position.Z)
-                                elseif selectedZoneCast == "Deep Ocean" then
-                                    bobberPosition = CFrame.new(1521, 126, -3543)
-                                elseif selectedZoneCast == "Desolate Deep" then
-                                    bobberPosition = CFrame.new(-1068, 126, -3108)
-                                elseif selectedZoneCast == "Harvesters Spike" then
-                                    bobberPosition = CFrame.new(-1234, 126, 1748)
-                                elseif selectedZoneCast == "Moosewood Docks" then
-                                    bobberPosition = CFrame.new(345, 126, 214)
-                                elseif selectedZoneCast == "Moosewood Ocean" then
-                                    bobberPosition = CFrame.new(890, 126, 465)
-                                elseif selectedZoneCast == "Moosewood Ocean Mythical" then
-                                    bobberPosition = CFrame.new(270, 126, 52)
-                                elseif selectedZoneCast == "Moosewood Pond" then
-                                    bobberPosition = CFrame.new(526, 126, 305)
-                                elseif selectedZoneCast == "Mushgrove Water" then
-                                    bobberPosition = CFrame.new(2541, 126, -792)
-                                elseif selectedZoneCast == "Ocean" then
-                                    bobberPosition = CFrame.new(-5712, 126, 4059)
-                                elseif selectedZoneCast == "Roslit Bay" then
-                                    bobberPosition = CFrame.new(-1650, 126, 504)
-                                elseif selectedZoneCast == "Roslit Bay Ocean" then
-                                    bobberPosition = CFrame.new(-1825, 126, 946)
-                                elseif selectedZoneCast == "Roslit Pond" then
-                                    bobberPosition = CFrame.new(-1807, 141, 599)
-                                elseif selectedZoneCast == "Roslit Pond Seaweed" then
-                                    bobberPosition = CFrame.new(-1804, 141, 625)
-                                elseif selectedZoneCast == "Scallop Ocean" then
-                                    bobberPosition = CFrame.new(16, 126, 730)
-                                elseif selectedZoneCast == "Snowcap Ocean" then
-                                    bobberPosition = CFrame.new(2308, 126, 2200)
-                                elseif selectedZoneCast == "Snowcap Pond" then
-                                    bobberPosition = CFrame.new(2777, 275, 2605)
-                                elseif selectedZoneCast == "Sunstone" then
-                                    bobberPosition = CFrame.new(-645, 126, -955)
-                                elseif selectedZoneCast == "Terrapin Ocean" then
-                                    bobberPosition = CFrame.new(-57, 126, 2011)
-                                elseif selectedZoneCast == "The Arch" then
-                                    bobberPosition = CFrame.new(1076, 126, -1202)
-                                elseif selectedZoneCast == "Vertigo" then
-                                    bobberPosition = CFrame.new(-75, -740, 1200)
-                                end
-
-                                hasBobber.CFrame = bobberPosition
-                                
-                                local platform = Instance.new("Part")
-                                platform.Size = platformSize
-                                platform.Position = hasBobber.Position + platformPositionOffset
-                                platform.Anchored = true
-                                platform.Parent = hasBobber
-                                platform.BrickColor = BrickColor.new("Bright blue")
-                                platform.Transparency = 1.000
-                            end
-                        end
-                    else
-                        print("Bobber not found in the tool.")
-                    end
-                else
-                    print("No tool found in the character.")
-                end
-            end
-            task.wait(0.01)
-        end
-    end)
-end
-
-function AntiAfk2()
-    spawn(function()
-        while AntiAfk do
-            game:GetService("ReplicatedStorage"):WaitForChild("Link"):WaitForChild("events"):WaitForChild("afk"):FireServer(false)
-            task.wait(0.01)
-        end
-    end)
-end           
--- Old duplicate reel listener and cast worker removed.
-NoclipConnection = RunService.Stepped:Connect(function()
-    if Noclip == true then
-        if LocalCharacter ~= nil then
-            for i, v in pairs(LocalCharacter:GetDescendants()) do
-                if v:IsA("BasePart") and v.CanCollide == true then
-                    v.CanCollide = false
-                end
-            end
-        end
-    end
+numberField(fishing, "Session timeout including manual reel (seconds)", "SessionTimeout", 5, 300, false)
+registerToggle(fishing, "Auto Fish test", function() return state.Fishing end, function(value)
+    if value then startFishing() else stopFishing("Stopped. Already-sent requests cannot be undone.") end
+end)
+action(fishing, "Stop (no Reset request)", function()
+    stopFishing("Stopped. Already-sent requests cannot be undone.")
+end)
+action(fishing, "Stop and send captured Reset ONCE", function()
+    stopFishing()
+    assert(not state.CastPending, "Wait for pending RF response before Reset; it could otherwise finish after Reset.")
+    remote("RE/FishingRod/Reset", "RemoteEvent"):FireServer()
+    log("One Reset request sent; no return value available.")
+end)
+action(fishing, "Inspect current fishing UI (no requests)", function()
+    log("Shake UI active=" .. tostring(guiActive(config.ShakeGui))
+        .. "; visible shake button=" .. tostring(shakeButtonVisible(config.ShakeGui))
+        .. "; reel UI active=" .. tostring(guiActive(config.ReelGui)))
 end)
 
-local initialPosition
 
-function rememberPosition()
-    spawn(function()
-        local player = game.Players.LocalPlayer
-        local character = player.Character or player.CharacterAdded:Wait()
-        local humanoid = character:FindFirstChildOfClass("Humanoid")
-        local rootPart = character:WaitForChild("HumanoidRootPart")
- 
-        local initialCFrame = rootPart.CFrame
- 
-        local bodyVelocity = Instance.new("BodyVelocity")
-        bodyVelocity.Velocity = Vector3.new(0, 0, 0)
-        bodyVelocity.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
-        bodyVelocity.Parent = rootPart
- 
-        local bodyGyro = Instance.new("BodyGyro")
-        bodyGyro.MaxTorque = Vector3.new(math.huge, math.huge, math.huge)
-        bodyGyro.D = 100
-        bodyGyro.P = 10000
-        bodyGyro.CFrame = initialCFrame
-        bodyGyro.Parent = rootPart
- 
-        while AutoFreeze do
-            rootPart.CFrame = initialCFrame
-            task.wait(0.01)
-        end
- 
-        if bodyVelocity then
-            bodyVelocity:Destroy()
-        end
-        if bodyGyro then
-            bodyGyro:Destroy()
-        end
+local characterPage = page("Character")
+registerToggle(characterPage, "Freeze position", function() return state.Freeze end, function(value)
+    state.Freeze = value
+    if not value then releaseFreeze() end
+end)
+registerToggle(characterPage, "Noclip (local test)", function() return state.Noclip end, function(value)
+    state.Noclip = value
+    if not value then restoreCollisions() end
+end)
+registerToggle(characterPage, "Walk speed override", function() return state.Speed end, function(value)
+    state.Speed = value
+    local _, humanoid = characterParts(); applyHumanoid(humanoid)
+end)
+numberField(characterPage, "Walk speed", "WalkSpeed", 0, 100, false, function()
+    local _, humanoid = characterParts(); applyHumanoid(humanoid)
+end)
+registerToggle(characterPage, "Jump power override", function() return state.Jump end, function(value)
+    state.Jump = value
+    local _, humanoid = characterParts(); applyHumanoid(humanoid)
+end)
+numberField(characterPage, "Jump power", "JumpPower", 0, 150, false, function()
+    local _, humanoid = characterParts(); applyHumanoid(humanoid)
+end)
+registerToggle(characterPage, "Anti-idle input (may be restricted)", function() return state.AntiIdle end,
+    function(value) state.AntiIdle = value end)
+note(characterPage, "Changes are local test effects; the server/game may override them. Disabling/unloading restores the values captured when each effect was enabled. Freeze/noclip remain toggled across respawns; fishing stops.")
+
+local teleports = page("Teleports")
+note(teleports, "These are ORIGINAL legacy coordinates, not verified current locations. Teleporting stops fishing and turns freeze off. Server correction may move you back.")
+local function destinations(label, data)
+    local keys = {}
+    for key in pairs(data) do table.insert(keys, key) end
+    table.sort(keys)
+    local selected = keys[1]
+    note(teleports, label .. " keys: " .. table.concat(keys, ", "))
+    field(teleports, label .. " destination key", selected, function(text)
+        assert(typeof(data[text]) == "CFrame", "Unknown destination key: " .. text)
+        selected = text
+    end)
+    action(teleports, "Teleport: " .. label, function()
+        local _, humanoid, root = characterParts()
+        assert(root and humanoid and humanoid.Health > 0, "Character root unavailable.")
+        stopFishing()
+        state.Freeze = false
+        releaseFreeze()
+        root.CFrame = data[selected]
+        log("Moved locally to legacy destination " .. selected)
     end)
 end
-function WebhookManager()
-    spawn(function()
-        while WebhookLog do
-            task.wait(WebhookDelay)
-            local OSTime = os.time()
-            local playerLocalTime = os.date('*t', OSTime)
-            local formattedLocalTime = string.format('%02d:%02d:%02d',
-                                             playerLocalTime.hour,
-                                             playerLocalTime.min,
-                                             playerLocalTime.sec)
-            
-            local player = game.Players.LocalPlayer
-            local playerUserId = player.UserId
-            local playerProfileUrl = "https://www.roblox.com/users/" .. playerUserId .. "/profile"
+destinations("Places", teleportSpots)
+destinations("Fishing areas", FishAreas)
+destinations("NPCs", npcSpots)
+destinations("Items", itemSpots)
 
-            local MoneyPlayer = game:GetService("Players").LocalPlayer.leaderstats["C$"].Value
-            local LvlPlayer = game:GetService("Players").LocalPlayer.leaderstats.Level.Value
+local unavailable = page("Unavailable")
+note(unavailable, "These legacy features were removed/disabled instead of calling unconfirmed paths:")
+note(unavailable, "Auto sell / sell all / sell one / appraisal: current remotes and handler requirements weren't supplied.")
+note(unavailable, "Zone casting and Halloween item grabber: old zone/bobber/prompt structure isn't verified. No platform-creation loop remains.")
+note(unavailable, "Infinity oxygen: no confirmed current oxygen system. Client script disabling isn't proof of server-side protection.")
+note(unavailable, "Webhook: removed to avoid sending player data or relying on executor HTTP helpers. No external requests are made by this script.")
+note(unavailable, "FPS cap, radio, texture booster, black/white overlays, and persistent config: omitted from this test rebuild. No uninspected code downloads or irreversible scene deletion.")
+note(unavailable, "Hotbar: your RE/Backpack/SetHotbar exists, but its captured item IDs are player-specific/uncertain. We do not replay or manufacture inventory IDs.")
 
-            local Embed = {
-                title = 'Space Hub',
-                color = 0x8B26BB,
-                fields = {
-                    { name = 'Player Profile', value = playerProfileUrl },
-                    { name = '', value = '', },
-                    { name = 'C$ - Money💸', value = '```' .. MoneyPlayer .. '```', inline = true },
-                    { name = 'Fishing Level🎣', value = '```' .. LvlPlayer .. '```', inline = true },
-                    { name = '', value = '', },
-                    { name = 'Current Local Time', value = formattedLocalTime },
-                },
-                timestamp = os.date('!%Y-%m-%dT%H:%M:%SZ', OSTime),
-            }
-            local success, response = pcall(function()
-                return (syn and syn.request or http_request) {
-                    Url = WebhookUrl,
-                    Method = 'POST',
-                    Headers = { ['Content-Type'] = 'application/json' },
-                    Body = game:GetService('HttpService'):JSONEncode({
-                        username = 'Space Hub | Fisch',
-                        avatar_url = 'https://cdn.discordapp.com/icons/1241045437884923965/6e134ec00e5adf7fc7f82fcabce45e8a.webp?size=4096',
-                        embeds = { Embed }
-                    }),
-                }
-            end)
-        end
-    end)
-end
-function AutoSellz()
-    spawn(function()
-        while AutoSell do
-            SellFishAndReturnAll()
-            task.wait(AutoSellDelay)
-        end
-    end)
-end
-function Appraise()
-    spawn(function()
-        while AutoAppraiser do
-            workspace:WaitForChild("world"):WaitForChild("npcs"):WaitForChild("Appraiser"):WaitForChild("appraiser"):WaitForChild("appraise"):InvokeServer()
-            task.wait(0.1)
-        end
-    end)
-end
-
-function SellFishAndReturnAll()
-    local player = game.Players.LocalPlayer
-    local character = player.Character or player.CharacterAdded:Wait()
-    local rootPart = character:WaitForChild("HumanoidRootPart")
-    local currentPosition = rootPart.CFrame
-    local sellPosition = CFrame.new(464, 151, 232)
-    local wasAutoFreezeActive = false
-    if AutoFreeze then
-        wasAutoFreezeActive = true
-        AutoFreeze = false
-    end
-    rootPart.CFrame = sellPosition
-    task.wait(0.5)
-    workspace:WaitForChild("world"):WaitForChild("npcs"):WaitForChild("Marc Merchant"):WaitForChild("merchant"):WaitForChild("sellall"):InvokeServer()
-    task.wait(3)
-
-    rootPart.CFrame = currentPosition
-
-    if wasAutoFreezeActive then
-        AutoFreeze = true
-        rememberPosition()
-    end
-end
-function SellFishAndReturnOne()
-    local player = game.Players.LocalPlayer
-    local character = player.Character or player.CharacterAdded:Wait()
-    local rootPart = character:WaitForChild("HumanoidRootPart")
-    local currentPosition = rootPart.CFrame
-    local sellPosition = CFrame.new(464, 151, 232)
-    local wasAutoFreezeActive = false
-    if AutoFreeze then
-        wasAutoFreezeActive = true
-        AutoFreeze = false
-    end
-    rootPart.CFrame = sellPosition
-    task.wait(0.5)
-    workspace:WaitForChild("world"):WaitForChild("npcs"):WaitForChild("Marc Merchant"):WaitForChild("merchant"):WaitForChild("sell"):InvokeServer()
-    task.wait(3)
-
-    rootPart.CFrame = currentPosition
-
-    if wasAutoFreezeActive then
-        AutoFreeze = true
-        rememberPosition()
-    end
-end
-
-do
-    local _25ms=Tabs.Home:AddButton({
-        Title = "Copy Discord Invite",
-        Description = "discord.gg/bKfnyAXrHT, join for more leaks",
-        Callback = function()
-            setclipboard("https://discord.gg/bKfnyAXrHT")
-        end
-    })
-    local section = Tabs.Home:AddSection("Change Log:")
-    Tabs.Home:AddParagraph({
-        Title = "Information",
-        Content = "[🟩] - Added\n[🟧] - Changed\n[🟥] - Removed\n[⭐] - Premium Feature"
-    })
-
-    Tabs.Home:AddParagraph({
-        Title = "v1.6 - Fixes!",
-        Content = "[⭐] - Zone Casting Fix\n[⭐] - Auto Shake No Delay fix speed\n[🟩] - Teleport to Midas Rod\n[🟧] - Better sell buttons\n[🟧] - Auto Shake Dropdown\n[🟧] - Auto Cast & Reel & Shake in one toggle now"
-    })
-    Tabs.Home:AddParagraph({
-        Title = "v1.5 - Meow!",
-        Content = "[⭐] - Zone Casting\n[🟩] - Player Move Speed\n[🟩] - Player Jump Power\n[🟩] - Fly\n[🟩] - Roblox Radio\n[🟩] - Auto Appraiser\n[🟧] - Better Freeze\n[🟧] - Auto Shake (mouse)\n[🟧] - Auto Cast & Reel (one button)"
-    })
-    Tabs.Home:AddParagraph({
-        Title = "v1.4 - Buttons!",
-        Content = "[🟩] - 4 buttons in teleport\n[🟩] - Button to enable fps cap"
-    })
-    Tabs.Home:AddParagraph({
-        Title = "v1.3 - FpS",
-        Content = "[🟩] - Fps Cap"
-    })
-    Tabs.Home:AddParagraph({
-        Title = "v1.2 - Fishing",
-        Content = "[⭐] - No Shake Delay all\n[🟩] - AntiAFK added\n[🟩] - Auto Bait\n[🟩] - Remove all flags (fps)\n[🟩] - Fish Area teleport\n[🟩] - Auto Cast more safest\n[🟧] - Better Freeze\n[🟧] - Shake Delay minimum 0.2\n[🟧] - Auto Shake v1 and v2 better"
-    })
-    Tabs.Home:AddParagraph({
-        Title = "v1.1 - Fixes",
-        Content = "[🟧] Phantom Clicks - fixed\n[🟧] Better Freeze\n[⭐] - No Shake Delay (Mouse Clicks)"
-    })
-    Tabs.Home:AddParagraph({
-        Title = "v1 - Meow",
-        Content = "[🟧] Auto Shake Speed 0.3-1\n[🟧] Webhook Loger fixed\n[🟩] Black Screen\n[🟩] White Screen\n[🟩] FpS Booster\n[⭐] No Shake Delay (Premium)"
-    })
-    Tabs.Home:AddParagraph({
-        Title = "v0.9 - Fixes",
-        Content = "[🟩] ChangeLog information\n[🟧] Auto Freeze fix\n[🟥] Auto Cast Chance (because bugs ~solara)\n[🟩] Auto Cast - Random Chance from 90 to 99"
-    })
-    Tabs.Home:AddParagraph({
-        Title = "v0.8 - Webhook & Fishing",
-        Content = "[🟩] Webhook fixed bugs\n[🟧] Fixed Auto Freeze\n[🟩] Auto Cast chance\n[🟩] Auto sell fish"
-    })
-    Tabs.Home:AddParagraph({
-        Title = "v0.7 - Webhook",
-        Content = "[🟩] Webhook URL\n[🟩] Webhook Delay messages\n[🟩] Webhook On/Off"
-    })
-    Tabs.Home:AddParagraph({
-        Title = "v0.6 - Items",
-        Content = "[🟧] Teleport Items - +2 rods"
-    })
-    Tabs.Home:AddParagraph({
-        Title = "v0.5 - Fixes",
-        Content = "[🟧] Bigger UI\n[🟩] Auto Shake V2\n[🟧] Auto Shake more information\n[🟩] Teleports Place - New Location\n[🟩] Teleport NPCs - Updated\n[🟩] Ui Toggle (Mobile)"
-    })
-    Tabs.Home:AddParagraph({
-        Title = "v0.4 - Fixes",
-        Content = "[🟩] Freeze Character\n[🟩] Auto Cast Fix Bugs (v0.3)"
-    })
-    Tabs.Home:AddParagraph({
-        Title = "v0.3 - Teleports",
-        Content = "[🟧] Fixed NPCs teleport\n[🟧] Fixed Item Grabber (🎃)\n[🟩] Teleport Fish Radar\n[🟩] Teleport Basic Diving Gear"
-    })
-    Tabs.Home:AddParagraph({
-        Title = "v0.2 - Bug Fixes",
-        Content = "[🟧] Auto Shake\n[🟩] Auto Shake Delay\n[🟧] Auto Reel\n[🟧] Auto Cast\n[🟩] Teleport Place\n[🟩] Teleport NPCs\n[🟩] Teleport Items\n[🟩] Item Graber (🎃)\n[🟩] Noclip\n[🟩] Infinity Oxygen"
-    })
-    Tabs.Home:AddParagraph({
-        Title = "v0.1 - Release",
-        Content = "[🟩] Auto Fish\n[🟩] Auto Sell All"
-    })
-
-    local section = Tabs.Premium:AddSection("Fishing⭐")
-    local AutoShakeT3 = Tabs.Premium:AddToggle("MyAutoShake3", {Title = "Legacy No Delay | Ignored by Test", Default = false })
-    AutoShakeT3:OnChanged(function(Value)
-        if ProtectPremium == true then
-            autoShake3 = AutoShakeT3.Value
-        else
-            warn("No Premium")
-        end
-    end)
-    local DropdownZoneCast = Tabs.Premium:AddDropdown("DropdownZoneCast", {
-        Title = "Select zone to cast anywhere",
-        Values = {"FischFright24", "Isonade", "Bluefin Tuna Abundance", "", "Deep Ocean", "Desolate Deep", "Harvesters Spike", "Moosewood Docks", "Moosewood Ocean", "Moosewood Ocean Mythical", "Moosewood Pond", "Mushgrove Water", "Ocean", "Roslit Bay", "Roslit Bay Ocean", "Roslit Pond", "Roslit Pond Seaweed", "Scallop Ocean", "Snowcap Ocean", "Snowcap Pond", "Sunstone", "Terrapin Ocean", "The Arch", "Vertigo"},
-        Multi = false,
-    })
-    DropdownZoneCast:OnChanged(function(Value)
-        print("Dropdown changed:", Value)
-        selectedZoneCast = Value
-    end)
-    Tabs.Premium:AddParagraph({
-        Title = "Zone Helper",
-        Content = "First 3 - Event zones\nFischFright24 - Fright Pool"
-    })
-    
-    local ToggleZoneCast1214 = Tabs.Premium:AddToggle("ToggleZoneCast1214", {Title = "Enable cast selected zone", Default = false })
-    ToggleZoneCast1214:OnChanged(function(Value)
-        AutoZoneCast = Value
-        if ProtectPremium == true then
-            if AutoZoneCast then
-                ZoneCasting()
-            end
-        else
-            print("No Premium")
-        end
-    end)
-
-    local section = Tabs.Main:AddSection("Fishing")
-
-    local DropdownShake = Tabs.Main:AddDropdown("DropdownShake", {
-        Title = "Select Auto Shake Mode:",
-        Description = "Legacy selector: private test uses the captured Shake remote; mode is ignored.",
-        Values = {"Mouse", "Phantom"},
-        Multi = false,
-        Default = 1,
-    })
-    DropdownShake:OnChanged(function(Value)
-        ShakeMode = Value
-        print("Auto Shake Mode:", Value)
-    end)   
-
-    local Slider = Tabs.Main:AddSlider("Slider", {
-        Title = "AutoShake Delay",
-        Description = "Change the delay between every shake",
-        Default = 0.5,
-        Min = 0.2,
-        Max = 1,
-        Rounding = 1,
-        Callback = function(Value)
-            autoShakeDelay = Value
-        end
-    })
-    Slider:OnChanged(function(Value)
-        autoShakeDelay = Value
-    end)
-    Slider:SetValue(0.5)
-    
-    local autoReelCastShakeT = Tabs.Main:AddToggle("autoReelCastShakeT", {
-        Title = "Auto Fish | Private Test",
-        Description = "Hold Carbon Rod, cast, shake, then send captured Finish once per reel.",
-        Default = false
-    })
-    fishingToggle = autoReelCastShakeT
-    autoReelCastShakeT:OnChanged(function(Value)
-        setFishingTest(Value)
-    end)
-    Tabs.Main:AddButton({
-        Title = "Stop and Reset Fishing",
-        Description = "Sends the captured Reset request once. Does not cancel a pending RF response.",
-        Callback = function()
-            autoReelCastShakeT:SetValue(false)
-            setFishingTest(false)
-            local ok, err = pcall(function()
-                fishingRemote("RE/FishingRod/Reset", "RemoteEvent"):FireServer()
-            end)
-            if not ok then warn("[FishingTest] Reset failed:", err) end
-        end
-    })
-
-    local AutoFreezeT = Tabs.Main:AddToggle("MyFreeze", {
-        Title = "Freeze Position",
-        Description = "Freezes player position and rotation",
-        Default = false
-    })
-    AutoFreezeT:OnChanged(function()
-        AutoFreeze = AutoFreezeT.Value
-        if AutoFreeze then
-            rememberPosition()
-        end
-    end)
-
-    local AntiAfk3 = Tabs.Main:AddToggle("AntiAfk3", {Title = "Anti-AFK", Description = "Prevents the player from being marked as AFK", Default = false })
-    AntiAfk3:OnChanged(function(Value)
-        AntiAfk = AntiAfk3.Value
-        AntiAfk2()
-    end)
-
-    local section = Tabs.Main:AddSection("Additional")
-
-    local AutoSellF = Tabs.Main:AddToggle("AutoSellF", {Title = "Auto Sell Fish", Default = false })
-    AutoSellF:OnChanged(function()
-        AutoSell = AutoSellF.Value
-        AutoSellz()
-    end)
-
-    local SliderSell = Tabs.Main:AddSlider("SliderSell", {
-        Title = "Selling All fish every ? seconds",
-        Description = "",
-        Default = 60,
-        Min = 1,
-        Max = 600,
-        Rounding = 1,
-        Callback = function(Value)
-            AutoSellDelay = Value
-        end
-    })
-
-    Tabs.Main:AddButton({
-        Title = "Sell one fish",
-        Description = "Need to hold fish",
-        Callback = function()
-            SellFishAndReturnOne()
-        end
-    })
-    Tabs.Main:AddButton({
-        Title = "Sell All fishs",
-        Description = "Selling all fish anywhere!",
-        Callback = function()
-            Window:Dialog({
-                Title = "You sure want sell all fish?",
-                Content = "",
-                Buttons = {
-                    {
-                        Title = "Confirm",
-                        Callback = function()
-                            SellFishAndReturnAll()
-                            print("Fish Sold.")
-                        end
-                    },
-                    {
-                        Title = "Cancel",
-                        Callback = function()
-                            print("Pidr.")
-                        end
-                    }
-                }
-            })
-        end
-    })
-
-    local DropdownPlace = Tabs.Teleports:AddDropdown("DropdownPlace", {
-        Title = "Place teleport",
-        Values = {"altar", "arch", "birch", "brine", "deep", "deepshop", "enchant", "keepers", "mod_house", "moosewood", "mushgrove", "roslit", "snow", "snowcap", "spike", "statue", "sunstone", "swamp", "terrapin", "trident", "vertigo", "volcano", "wilson", "wilsons_rod"},
-        Multi = false,
-    })
-    DropdownPlace:OnChanged(function(Value)
-        if teleportSpots ~= nil and HumanoidRootPart ~= nil then
-            local teleportCFrame = teleportSpots[Value]
-            if teleportCFrame then
-                HumanoidRootPart.CFrame = teleportCFrame
-            else
-                print("1")
-            end
-        end
-    end)
-
-    local DropdownArea = Tabs.Teleports:AddDropdown("DropdownArea", {
-        Title = "Fish Area teleport",
-        Values = {"Roslit_Bay", "Ocean", "Snowcap_Pond", "Moosewood_Docks", "Deep_Ocean", "Vertigo", "Snowcap_Ocean", "Harvesters_Spike", "SunStone", "Roslit_Bay_Ocean", "Moosewood_Pond", "Terrapin_Ocean", "Isonade", "Moosewood_Ocean", "Roslit_Pond", "Moosewood_Ocean_Mythical", "Terrapin_Olm", "The_Arch", "Scallop_Ocean", "SunStone_Hidden", "Mushgrove_Stone", "Keepers_Altar", "Lava", "Roslit_Pond_Seaweed"},
-        Multi = false,
-    })
-    DropdownArea:OnChanged(function(Value)
-        if FishAreas ~= nil and HumanoidRootPart ~= nil then
-            if FishAreas[Value] and typeof(FishAreas[Value]) == "CFrame" then
-                HumanoidRootPart.CFrame = FishAreas[Value]
-            else
-                print("1")
-            end
-        else
-            print("1")
-        end
-    end)    
-
-    local DropdownNPC = Tabs.Teleports:AddDropdown("DropdownNPC", {
-        Title = "Teleport to Npc",
-        Values = {"Witch", "Quiet_Synph", "Pierre", "Phineas", "Paul", "Shipwright", "Angler", "Marc", "Lucas", "Latern_Keeper", "Inn_Keeper", "Roslit_Keeper", "FishingNpc_1", "FishingNpc_2", "FishingNpc_3", "Henry", "Daisy", "Appraiser", "Merchant", "Mod_Keeper", "Ashe", "Alfredrickus"},
-        Multi = false,
-    })
-    DropdownNPC:OnChanged(function(Value)
-        if racistPeople ~= nil and HumanoidRootPart ~= nil then
-            local npcPosition = racistPeople[Value]
-            if npcPosition then
-                if typeof(npcPosition) == "Vector3" then
-                    HumanoidRootPart.CFrame = CFrame.new(npcPosition)
-                elseif typeof(npcPosition) == "CFrame" then
-                    HumanoidRootPart.CFrame = npcPosition
-                else
-                    print("1")
-                end
-            end
-        else
-            print("No valid teleport spot found.")
-        end
-    end)
-    
-
-    local DropdownItems = Tabs.Teleports:AddDropdown("Dropdown3", {
-        Title = "Teleport to Items",
-        Values = {"Training_Rod", "Plastic_Rod", "Lucky_Rod", "Nocturnal_Rod", "Kings_Rod", "Flimsy_Rod", "Fast_Rod", "Carbon_Rod", "Long_Rod", "Mythical_Rod", "Midas_Rod", "Trident_Rod", "Basic_Diving_Gear", "Fish_Radar", "Enchated_Altar", "Bait_Crate", "Quality_Bait_Crate", "Crab_Cage", "GPS"},
-        Multi = false,
-    })
-    DropdownItems:OnChanged(function(Value)
-        if itemSpots ~= nil and HumanoidRootPart ~= nil then
-            local spot = itemSpots[Value]
-            
-            print("Value:", Value, "Spot:", spot, "IsCFrame:", typeof(spot) == "CFrame")
-            
-            if typeof(spot) == "CFrame" then
-                HumanoidRootPart.CFrame = spot
-            else
-                print("1")
-            end
-        end
-    end)
-    local section = Tabs.Misc:AddSection("Appraiser")
-    local ToggleAutoApprari = Tabs.Misc:AddToggle("ToggleAutoApprari", {Title = "Auto Appraiser", Description = "Need to hold fish and be in / near moosewood", Default = false })
-    ToggleAutoApprari:OnChanged(function()
-        AutoAppraiser = ToggleAutoApprari.Value
-        Appraise()
-    end)
-
-    local section = Tabs.Misc:AddSection("Halloween🎃")
-
-    local DropdownH = Tabs.Misc:AddDropdown("Dropdown4", {
-        Title = "Item Grabber",
-        Values = {'Gaint Mushroom', 'Spiders Eye', 'Strange Root', 'Candy Corn', 'Dark Art Skull'},
-        Multi = false,
-    })
-    DropdownH:OnChanged(function(Value)
-        if Value == nil then
-            return
-        end
-        if HumanoidRootPart ~= nil and ActiveFolder ~= nil then
-            local oldpos = HumanoidRootPart.CFrame
-            local EventItem = ActiveFolder:FindFirstChild(Value)
-
-            if EventItem ~= nil and EventItem:FindFirstChild("PickupPrompt") ~= nil then
-                HumanoidRootPart.CFrame = EventItem:FindFirstChildOfClass("MeshPart").CFrame + Vector3.new(3, 2, 0)
-                Noclip = true
-                task.wait(0.05)
-                HumanoidRootPart.Anchored = true
-                task.wait(0.5)
-                fireproximityprompt(EventItem.PickupPrompt)
-                task.wait(1)
-                if Toggles.Noclip.Value == false then
-                    Noclip = false
-                else
-                    Noclip = true
-                end
-                HumanoidRootPart.Anchored = false
-                HumanoidRootPart.CFrame = oldpos
-            else
-                Fluent:Notify({
-                    Title = "WARNING",
-                    Content = string.format('There is no "%s" in workspace', Value),
-                    Duration = 8
-                })                
-            end
-        end
-    end)
-
-    local section = Tabs.Misc:AddSection("Player")
-
-    local ToggleNoclip = Tabs.Misc:AddToggle("ToggleNoclip", {Title = "Noclip", Default = false })
-    ToggleNoclip:OnChanged(function()
-        Noclip = ToggleNoclip.Value
-    end)
-
-    local ToggleAntiDrown = Tabs.Misc:AddToggle("ToggleAntiDrown", {Title = "Infinity Oxygen", Default = false })
-    ToggleAntiDrown:OnChanged(function()
-        AntiDrown = ToggleAntiDrown.Value
-        if AntiDrown == true then
-            if LocalCharacter ~= nil and LocalCharacter:FindFirstChild("client"):WaitForChild("oxygen") ~= nil and LocalCharacter:FindFirstChild("client"):WaitForChild("oxygen").Enabled == true then	
-                LocalCharacter.client.oxygen.Enabled = false	
-            end	
-            CharAddedAntiDrownCon = LocalPlayer.CharacterAdded:Connect(function()	
-                if LocalCharacter ~= nil and LocalCharacter:FindFirstChild("client"):WaitForChild("oxygen") ~= nil and LocalCharacter:FindFirstChild("client"):WaitForChild("oxygen").Enabled == true and AntiDrown == true then	
-                    LocalCharacter.client.oxygen.Enabled = false	
-                end	
-            end)
-        else	
-            if LocalCharacter ~= nil and LocalCharacter:FindFirstChild("client"):WaitForChild("oxygen") ~= nil and LocalCharacter:FindFirstChild("client"):WaitForChild("oxygen").Enabled == false then	
-                LocalCharacter.client.oxygen.Enabled = true	
-            end	
-        end
-    end)
-
-    local section = Tabs.Misc:AddSection("Fps Services")
-
-    local Slider512 = Tabs.Misc:AddSlider("Slider512", {
-        Title = "FPS Cap",
-        Default = 90,
-        Min = 1,
-        Max = 240,
-        Rounding = 1,
-        Callback = function(Value)
-            FpsCap = Value
-            print(Value)
-        end
-    })
-    Slider512:OnChanged(function(Value)
-        FpsCap = Value
-        print(Value)
-    end)
-    Slider512:SetValue(90)
-
-    Tabs.Misc:AddButton({
-        Title = "Button to enable fps cap value",
-        Description = "🐟",
-        Callback = function()
-            setfpscap(FpsCap)
-        end
-    })
-
-    local BlackGui = Instance.new("ScreenGui")
-    BlackGui.Name = "BlackGui"
-    BlackGui.ResetOnSpawn = false
-    local blackFrame = Instance.new("Frame")
-    blackFrame.Name = "BlackFrame"
-    blackFrame.Size = UDim2.new(1, 0, 1, 0)
-    blackFrame.BackgroundColor3 = Color3.new(0, 0, 0)
-    blackFrame.BackgroundTransparency = 1
-    blackFrame.Parent = BlackGui
-    BlackGui.Parent = game.Players.LocalPlayer:WaitForChild("PlayerGui")
-
-    local WhiteGui = Instance.new("ScreenGui")
-    WhiteGui.Name = "WhiteGui"  -- Изменено здесь
-    WhiteGui.ResetOnSpawn = false
-    local whiteFrame = Instance.new("Frame") -- Изменено здесь
-    whiteFrame.Name = "WhiteFrame" -- Изменено здесь
-    whiteFrame.Size = UDim2.new(1, 0, 1, 0)
-    whiteFrame.BackgroundColor3 = Color3.new(1, 1, 1)  -- Цвет белого фрейма
-    whiteFrame.BackgroundTransparency = 1
-    whiteFrame.Parent = WhiteGui
-    WhiteGui.Parent = game.Players.LocalPlayer:WaitForChild("PlayerGui")
-
-    local BlackGui5 = Tabs.Misc:AddToggle("BlackGui5", {Title = "Black Screen", Default = false })
-    BlackGui5:OnChanged(function()
-        local Black123 = BlackGui5.Value
-        if Black123 then
-            blackFrame.BackgroundTransparency = 0
-        else
-            blackFrame.BackgroundTransparency = 1
-        end
-    end)
-
-    local WhiteGui5 = Tabs.Misc:AddToggle("WhiteGui5", {Title = "White Screen", Default = false })
-    WhiteGui5:OnChanged(function()
-        local White123 = WhiteGui5.Value
-        if White123 then
-            whiteFrame.BackgroundTransparency = 0  -- Изменено здесь
-        else
-            whiteFrame.BackgroundTransparency = 1  -- Изменено здесь
-        end
-    end)
-
-    Tabs.Misc:AddButton({
-        Title = "Delete flags",
-        Callback = function()
-            local flags = workspace.active.flags
-            if flags then
-                flags:Destroy()
-            end
-        end
-    })
-    Tabs.Misc:AddButton({
-        Title = "Remove Textures",
-        Description = "Very sus button",
-        Callback = function()
-            Window:Dialog({
-                Title = "activate fps booster?",
-                Content = "Pro",
-                Buttons = {
-                    {
-                        Title = "Confirm",
-                        Callback = function()
-                            loadstring(game:HttpGet('https://raw.githubusercontent.com/ago106/ScriptsRoblox/refs/heads/main/FpS'))()
-                        end
-                    },
-                    {
-                        Title = "Cancel",
-                        Callback = function()
-                            print("Cancelled the dialog.")
-                        end
-                    }
-                }
-            })
-        end
-    })
-
-    Tabs.Fun:AddButton({
-        Title = "Radio UI",
-        Description = "Chill😎",
-        Callback = function()
-            loadstring(game:HttpGet('https://pastebin.com/raw/zv94NGMc'))()
-        end
-    })
-
-    local section = Tabs.Fun:AddSection("Player")
-
-    local ToggleWalkspeed = Tabs.Fun:AddToggle("Walk Speed", {Title = "Walk Speed", Default = false })
-    local defaultWalkSpeed = game.Players.LocalPlayer.Character.Humanoid.WalkSpeed
-    
-    local Input = Tabs.Fun:AddInput("Speed", {
-        Title = "Speed",
-        Default = "16",
-        Placeholder = "Enter walk speed",
-        Numeric = true,
-        Finished = false,
-        Callback = function(Value)
-        end
-    })
-    
-    Input.OnChanged = function()
-        if ToggleWalkspeed:Get() then
-            local speedValue = Input.Value
-            if tonumber(speedValue) then
-                game.Players.LocalPlayer.Character.Humanoid.WalkSpeed = tonumber(speedValue)
-            end
-        end
-    end
-    
-    ToggleWalkspeed:OnChanged(function(State)
-        if State then
-            local speedValue = Input.Value
-            if speedValue and tonumber(speedValue) then
-                game.Players.LocalPlayer.Character.Humanoid.WalkSpeed = tonumber(speedValue)
-            else
-                game.Players.LocalPlayer.Character.Humanoid.WalkSpeed = 16
-            end
-        else
-            game.Players.LocalPlayer.Character.Humanoid.WalkSpeed = defaultWalkSpeed
-        end
-    end)
-    
-    local ToggleJumpPower = Tabs.Fun:AddToggle("Jump Power", {Title = "Jump Power", Default = false })
-    local defaultJumpPower = game.Players.LocalPlayer.Character.Humanoid.JumpPower
-    
-    local InputJump = Tabs.Fun:AddInput("Power", {
-        Title = "Power",
-        Default = "50",
-        Placeholder = "Enter jump power",
-        Numeric = true,
-        Finished = false,
-        Callback = function(Value)
-        end
-    })
-    
-    InputJump.OnChanged = function()
-        if ToggleJumpPower:Get() then
-            local jumpValue = InputJump.Value
-            if tonumber(jumpValue) then
-                game.Players.LocalPlayer.Character.Humanoid.JumpPower = tonumber(jumpValue)
-            end
-        end
-    end
-    
-    ToggleJumpPower:OnChanged(function(State)
-        if State then
-            local jumpValue = InputJump.Value
-            if jumpValue and tonumber(jumpValue) then
-                game.Players.LocalPlayer.Character.Humanoid.JumpPower = tonumber(jumpValue)
-            else
-                game.Players.LocalPlayer.Character.Humanoid.JumpPower = 50
-            end
-        else
-            game.Players.LocalPlayer.Character.Humanoid.JumpPower = defaultJumpPower
-        end
-    end)
-
-    local section = Tabs.Webhook:AddSection("Webhook Stats Messages")
-    local InputWebhook = Tabs.Webhook:AddInput("InputWebhook", {
-        Title = "Webhook Url",
-        Default = "",
-        Placeholder = "URL",
-        Numeric = false,
-        Finished = false,
-        Callback = function(Value)
-            WebhookUrl = Value
-        end
-    })
-    InputWebhook:OnChanged(function()
-        print("Url Changed:", InputWebhook.Value)
-    end)
-    local SliderWebhook = Tabs.Webhook:AddSlider("SliderWebhook", {
-        Title = "Send Messages every ? seconds",
-        Description = "Prefer 60 seconds",
-        Default = 60,
-        Min = 1,
-        Max = 600,
-        Rounding = 1,
-        Callback = function(Value)
-            WebhookDelay = Value
-        end
-    })
-    SliderWebhook:OnChanged(function(Value)
-        print("Delay changed:", Value)
-    end)
-
-    local ToggleWebhook = Tabs.Webhook:AddToggle("ToggleWebhook", {Title = "Webhook On/Off", Default = false })
-    ToggleWebhook:OnChanged(function()
-        WebhookLog = ToggleWebhook.Value
-        WebhookManager()
-    end)
-end
-
--- Addons:
-SaveManager:SetLibrary(Fluent)
-InterfaceManager:SetLibrary(Fluent)
-
--- SaveManager:IgnoreThemeSettings()
-SaveManager:SetIgnoreIndexes({})
-
-InterfaceManager:SetFolder("SpaceHub")
-SaveManager:SetFolder("SpaceHub/Fisch")
-
-InterfaceManager:BuildInterfaceSection(Tabs.Settings)
-SaveManager:BuildConfigSection(Tabs.Settings)
-
-
-Window:SelectTab(1)
-
-Fluent:Notify({
-    Title = "Space Hub",
-    Content = "The script has been loaded.",
-    Duration = 8
-})
-Fluent:Notify({
-    Title = "Anti Afk - ON",
-    Content = "meow",
-    Duration = 30
-})
-
--- SaveManager:LoadAutoloadConfig() -- Disabled: enable test toggles manually.
-
-local deviceType = game:GetService("UserInputService").TouchEnabled and "Mobile" or "PC"
-
-if deviceType == "Mobile" then
-    local A = Instance.new("ScreenGui")
-    local B = Instance.new("TextButton")
-    local C = Instance.new("UICorner")
-
-    A.Name = "SpaceToggle"
-    A.Parent = game.CoreGui
-    A.ResetOnSpawn = false
-
-    B.Size = UDim2.new(0, 50, 0, 50)
-    B.Position = UDim2.new(0, 10, 1, -60) -- Consider making this responsive
-    B.BackgroundColor3 = Color3.fromRGB(128, 0, 128)
-    B.Text = "S"
-    B.TextColor3 = Color3.fromRGB(0, 0, 0)
-    B.TextScaled = true
-    B.Transparency = 0.5
-    B.Parent = A
-
-    local function toggleVisibility(frame)
-        for _, child in ipairs(frame:GetChildren()) do
-            if child:IsA("Frame") then
-                child.Visible = not child.Visible
-                toggleVisibility(child)
-            end
-        end
-    end
-
-    B.MouseButton1Click:Connect(function()
-        local spaceGui = game.CoreGui:FindFirstChild("ScreenGui") -- Replace with the actual name
-        if spaceGui then
-            toggleVisibility(spaceGui)
-        else
-            warn("1")
-        end
-    end)
-
-C.CornerRadius = UDim.new(1, 0)
-C. Parent = B
-end
+-- Update toggle labels even when a worker stops itself; one lightweight UI connection.
+local nextRefresh = 0
+connect(RunService.Heartbeat, function()
+    if not state.Alive or os.clock() < nextRefresh then return end
+    nextRefresh = os.clock() + 0.2
+    for _, refresh in ipairs(refreshers) do refresh() end
+end)
